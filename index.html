@@ -85,6 +85,11 @@
   .balken div { border-radius:2px; background:#2f86e6; min-height:2px; }
   .balken div.leer { background:rgba(128,128,128,0.35); }
   .balken-zeit { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; font-size:11px; color:var(--muted); text-align:center; margin-top:4px; }
+  .fee { display:flex; align-items:center; gap:16px; }
+  .fee-bild { width:150px; flex:none; }
+  @media (max-width:480px) { .fee-bild { width:120px; } .fee-blase { font-size:14px; } }
+  .fee-blase { position:relative; background:rgba(47,134,230,0.14); border-radius:12px; padding:12px 14px; font-size:15px; line-height:1.45; }
+  .fee-blase::before { content:""; position:absolute; left:-9px; top:50%; margin-top:-9px; border:9px solid transparent; border-left:0; border-right-color:rgba(47,134,230,0.14); }
   .unterzeile { border-top:1px solid rgba(128,128,128,0.25); margin-top:12px; padding-top:10px; font-size:13px; color:var(--muted); }
 </style>
 </head>
@@ -150,6 +155,45 @@
       Regen an deinem Ort, nächste 2 Stunden
       <div class="balken" id="balken"></div>
       <div class="balken-zeit" id="balkenZeit"></div>
+    </div>
+  </div>
+
+  <div class="karte fee-karte">
+    <div class="kopf">Deine Wetterfee</div>
+    <div class="fee">
+      <svg viewBox="0 0 220 290" class="fee-bild" role="img" aria-label="Gezeichnete Wetterfee mit Regenschirm">
+        <circle cx="178" cy="40" r="16" fill="#ffd21f"/>
+        <g stroke="#ffb300" stroke-width="3" stroke-linecap="round">
+          <line x1="178" y1="12" x2="178" y2="4"/><line x1="178" y1="68" x2="178" y2="76"/>
+          <line x1="150" y1="40" x2="142" y2="40"/><line x1="206" y1="40" x2="214" y2="40"/>
+          <line x1="158" y1="20" x2="153" y2="15"/><line x1="198" y1="60" x2="203" y2="65"/>
+          <line x1="198" y1="20" x2="203" y2="15"/><line x1="158" y1="60" x2="153" y2="65"/>
+        </g>
+        <g fill="#e4e8ed"><circle cx="36" cy="52" r="12"/><circle cx="52" cy="44" r="15"/><circle cx="68" cy="53" r="11"/><rect x="36" y="50" width="32" height="14" rx="4"/></g>
+        <g transform="translate(-28,-46) scale(1.32)">
+        <path d="M118 236 L118 150" stroke="#5b6672" stroke-width="3"/>
+        <path d="M60 118 Q118 60 176 118 Q161 110 147 118 Q132 110 118 118 Q104 110 89 118 Q75 110 60 118Z" fill="#2f86e6"/>
+        <path d="M118 118 Q118 72 118 72" stroke="#1f6fd1" stroke-width="2"/>
+        <path d="M118 236 q0 10 -9 10" fill="none" stroke="#5b6672" stroke-width="3" stroke-linecap="round"/>
+        <path d="M66 258 L72 188 Q100 172 128 188 L134 258Z" fill="#2c3e57"/>
+        <path d="M90 186 L100 206 L110 186" fill="#ffffff"/>
+        <path d="M72 194 Q60 212 70 232 L80 228 Q74 214 82 200Z" fill="#2c3e57"/>
+        <path d="M128 194 Q132 182 120 176" fill="none" stroke="#2c3e57" stroke-width="11" stroke-linecap="round"/>
+        <circle cx="118" cy="174" r="6" fill="#f2d3b5"/>
+        <circle cx="76" cy="232" r="6" fill="#f2d3b5"/>
+        <rect x="93" y="166" width="14" height="16" rx="5" fill="#ecc6a6"/>
+        <path d="M68 140 Q66 104 100 100 Q134 104 132 140 L132 168 Q122 158 120 150 L80 150 Q78 158 68 168Z" fill="#1d1d24"/>
+        <ellipse cx="100" cy="142" rx="24" ry="28" fill="#f2d3b5"/>
+        <path d="M76 132 Q80 108 100 108 Q122 108 124 132 Q112 122 100 124 Q86 122 76 132Z" fill="#1d1d24"/>
+        <path d="M86 142 q5 -5 10 0" fill="none" stroke="#1d1d24" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M104 142 q5 -5 10 0" fill="none" stroke="#1d1d24" stroke-width="2.2" stroke-linecap="round"/>
+        <ellipse cx="86" cy="153" rx="5" ry="3" fill="#f4a5a5" opacity="0.6"/>
+        <ellipse cx="114" cy="153" rx="5" ry="3" fill="#f4a5a5" opacity="0.6"/>
+        <path d="M93 156 q7 6 14 0" fill="none" stroke="#b5485a" stroke-width="2.2" stroke-linecap="round"/>
+        <circle cx="124" cy="116" r="4" fill="#ffd21f"/>
+        </g>
+      </svg>
+      <div class="fee-blase" id="feeText">Einen Moment, ich schau mal raus …</div>
     </div>
   </div>
 </div>
@@ -267,6 +311,7 @@ async function ladeWetter(lat, lon, name) {
     document.getElementById("temp").textContent = Math.round(c.temperature_2m) + " °C";
     document.getElementById("details").textContent =
       text + " · Wolken " + c.cloud_cover + " % · Regen " + c.precipitation + " mm";
+    feeSagt(c, text, d.hourly);
 
     // Windanzeige: Pfeil zeigt, wohin der Wind weht, dazu Richtung (woher) und Stärke
     document.getElementById("wind").innerHTML =
@@ -590,6 +635,21 @@ function initRadar() {
   }
   const dunkel = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
   karte = L.map("radarKarte", { zoomControl: true }).setView([49.76, 9.52], 9);
+
+  // Knopf unter dem Zoom: springt zurück zum gewählten Ort
+  const Zurueck = L.Control.extend({
+    options: { position: "topleft" },
+    onAdd() {
+      const box = L.DomUtil.create("div", "leaflet-bar");
+      const a = L.DomUtil.create("a", "", box);
+      a.href = "#"; a.title = "Zurück zum Ort"; a.setAttribute("role", "button");
+      a.setAttribute("aria-label", "Zurück zum Ort");
+      a.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" style="margin-top:6px" fill="none" stroke="#333" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.6" fill="#d0213a" stroke="#d0213a"/><line x1="12" y1="1.5" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22.5"/><line x1="1.5" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22.5" y2="12"/></svg>';
+      L.DomEvent.on(a, "click", e => { L.DomEvent.preventDefault(e); L.DomEvent.stopPropagation(e); zurueckZumOrt(); });
+      return box;
+    }
+  });
+  new Zurueck().addTo(karte);
   // Kartengrund von Esri (graue Karte ohne Schlüssel), darüber Ortsnamen
   const esri = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_" + (dunkel ? "Dark" : "Light") + "_Gray_";
   basisEbene = L.tileLayer(esri + "Base/MapServer/tile/{z}/{y}/{x}", {
@@ -642,12 +702,33 @@ function zeigeRadarBild(i) {
   document.getElementById("radarZeitText").textContent = (i === radarBilder.length - 1 ? "jetzt " : "") + hhmm;
 }
 
+// Die Wetterfee fasst das aktuelle Wetter in ein, zwei Sätzen zusammen
+function feeSagt(c, text, h) {
+  const t = Math.round(c.temperature_2m);
+  const temps = h.temperature_2m.slice(0, 24);
+  const regen = h.precipitation.slice(0, 12).reduce((a, b) => a + (b || 0), 0);
+  const stunde = new Date().getHours();
+  const gruss = stunde < 11 ? "Guten Morgen!" : stunde < 18 ? "Hallo!" : "Guten Abend!";
+  let s = `${gruss} Gerade ${t} °C, ${text}.`;
+  if (regen >= 1) s += " In den nächsten Stunden kommt Regen, nimm lieber den Schirm mit.";
+  else if (c.weather_code >= 45 && c.weather_code <= 48) s += " Grau in grau heute, aber trocken.";
+  else if (c.wind_gusts_10m >= 50) s += " Ganz schön windig, halt dich gut fest!";
+  else if (Math.min(...temps) <= 0) s += " Es kann glatt werden, vorsichtig auf dem Rad!";
+  else s += " Trocken bleibt's erst mal, gutes Wetter für eine Runde draußen.";
+  s += ` Höchstens ${Math.round(Math.max(...temps))} °C in den nächsten 24 Stunden.`;
+  document.getElementById("feeText").textContent = s;
+}
+
+let radarMitte = [49.76, 9.52];
+function zurueckZumOrt() { if (karte) karte.flyTo(radarMitte, 9, { duration: 0.6 }); }
+
 function radarOrt(lat, lon, name) {
   if (!karte) return;
   ortEbenen.forEach(e => karte.removeLayer(e));
   const farbe = getComputedStyle(document.body).color;
   ortEbenen = [10000, 20000, 30000].map(r => L.circle([lat, lon], { radius: r, color: farbe, weight: 1, opacity: 0.45, dashArray: "4 4", fill: false, interactive: false }).addTo(karte));
   ortEbenen.push(L.circleMarker([lat, lon], { radius: 6, color: "#fff", weight: 2, fillColor: "#d0213a", fillOpacity: 1 }).addTo(karte).bindTooltip(name));
+  radarMitte = [lat, lon];
   karte.setView([lat, lon], 9);
   document.getElementById("radarTitel").textContent = "Regenradar · " + name.split(",")[0].replace("Mein Standort / ", "");
 }
