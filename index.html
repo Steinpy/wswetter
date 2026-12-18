@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mein Wetter</title>
+<!--
+  Datenquellen (frei, ohne Anmeldung):
+  - Vorhersage:  https://api.open-meteo.com/v1/forecast
+  - 14 Tage:     Open-Meteo, Modell ECMWF (rechnet als einziges so weit)
+  - Ortssuche:   https://geocoding-api.open-meteo.com/v1/search
+  - Ortsname zum Gerätestandort: https://nominatim.openstreetmap.org/reverse (OpenStreetMap)
+  - Regenradar:  https://api.rainviewer.com/public/weather-maps.json (RainViewer, letzte 2 Stunden)
+  - Kartengrund: Esri „World Gray Canvas“ (ohne Schlüssel), Kartenbibliothek Leaflet (Open Source)
+-->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root { --bg:#f4f6f8; --card:#fff; --text:#1c2430; --muted:#6b7684; --accent:#2f6fb3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12161c; --card:#1c222b; --text:#e6ebf1; --muted:#94a0ae; --accent:#6aa6e8; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:520px; margin:0 auto; }
+  .suche { display:flex; gap:8px; margin-bottom:16px; }
+  input { flex:1; min-width:0; padding:10px; font-size:16px; border:1px solid var(--muted); border-radius:8px; background:var(--card); color:var(--text); }
+  button { padding:10px 14px; font-size:16px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  .karte { background:var(--card); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .kopfzeile { display:flex; justify-content:space-between; gap:16px; margin-bottom:8px; }
+  .ort { color:var(--muted); text-align:right; }
+  .jetzt { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .symbol { line-height:0; }
+  .temp { font-size:48px; font-weight:600; }
+  .modelle { margin-left:auto; display:flex; border:1px solid rgba(128,128,128,0.4); border-radius:8px; overflow:hidden; }
+  .modelle button { background:transparent; color:var(--text); border-radius:0; font-size:13px; padding:7px 10px; }
+  .modelle button + button { border-left:1px solid rgba(128,128,128,0.4); }
+  .modelle button.aktiv { background:var(--accent); color:#fff; }
+  .wind { display:flex; align-items:center; gap:8px; margin-left:8px; padding-left:16px; border-left:1px solid rgba(128,128,128,0.35); }
+  .wind svg { color:var(--text); }
+  .sonne { display:grid; grid-template-columns:auto auto; gap:4px 14px; padding-left:16px; border-left:1px solid rgba(128,128,128,0.35); font-size:15px; }
+  .sonne div { display:flex; align-items:baseline; gap:6px; white-space:nowrap; }
+  .sonne small { color:var(--muted); font-size:12px; }
+  .sonne b { font-weight:600; }
+  .sonne .pfeil { color:#ffb300; font-size:14px; }
+  .wind-wert { font-size:22px; font-weight:600; line-height:1.1; }
+  .wind-richtung { color:var(--muted); font-size:14px; }
+  .details { color:var(--muted); min-height:1.2em; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:6px 4px; text-align:center; }
+  .fehler { color:#c0392b; }
+  main { max-width:900px; }
+  .legende { color:var(--muted); font-size:13px; margin:6px 0; display:flex; gap:14px; }
+  .diagramm-rahmen { overflow-x:auto; }
+  .kopf { background:#1f6fd1; color:#fff; padding:10px 16px; margin:-16px -16px 12px; border-radius:12px 12px 0 0; }
+  .diagramm { display:block; width:100%; height:auto; }
+  .diagramm text { fill:var(--muted); font-size:14px; }
+  .diagramm.schmal text { font-size:11px; }
+
+  /* Aufteilung: Handy untereinander, großer Bildschirm Radar rechts oben */
+  main { max-width:900px; display:grid; grid-template-columns:minmax(0,1fr); gap:0 16px; }
+  @media (min-width:1300px) {
+    main { max-width:1500px; grid-template-columns:minmax(0,900px) minmax(380px,1fr); align-items:start; }
+    .rechts { position:sticky; top:16px; }
+    #radarKarte { height:460px; }
+  }
+
+  /* Regenradar */
+  .kopf-zeile { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .umschalter { display:flex; border:1px solid rgba(255,255,255,0.55); border-radius:6px; overflow:hidden; }
+  .umschalter button { background:transparent; color:#fff; border-radius:0; font-size:13px; padding:3px 10px; }
+  .umschalter button.aktiv { background:rgba(255,255,255,0.28); }
+  .ansage { display:flex; gap:10px; align-items:center; background:rgba(47,134,230,0.14); color:var(--text); border-radius:8px; padding:8px 12px; margin-bottom:12px; font-size:15px; }
+  #radarKarte { height:330px; border-radius:8px; z-index:0; }
+  .grob .radar-ebene img { image-rendering:pixelated; }
+  .grob .leaflet-tile-pane > .leaflet-layer:first-child { opacity:0.45; }
+  .zeitleiste { display:flex; align-items:center; gap:12px; margin-top:12px; }
+  .zeitleiste input { flex:1; padding:0; border:0; background:transparent; }
+  .zeitleiste button { width:40px; height:36px; padding:0; }
+  .zeit-text { min-width:92px; text-align:right; font-size:14px; color:var(--muted); }
+  .legende-radar { display:flex; gap:14px; font-size:12px; color:var(--muted); margin-top:10px; flex-wrap:wrap; }
+  .legende-radar span { display:flex; align-items:center; gap:6px; }
+  .legende-radar i { width:16px; height:10px; border-radius:2px; display:inline-block; }
+  .balken { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; align-items:end; height:46px; margin-top:6px; }
+  .balken div { border-radius:2px; background:#2f86e6; min-height:2px; }
+  .balken div.leer { background:rgba(128,128,128,0.35); }
+  .balken-zeit { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; font-size:11px; color:var(--muted); text-align:center; margin-top:4px; }
+  .unterzeile { border-top:1px solid rgba(128,128,128,0.25); margin-top:12px; padding-top:10px; font-size:13px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<div class="links">
+  <div class="suche">
+    <input id="stadt" placeholder="Stadt eingeben …" value="Wertheim">
+    <button id="suchen">Suchen</button>
+    <button id="standort" title="Mein Standort">📍</button>
+  </div>
+
+  <div class="karte">
+    <div class="kopfzeile">
+      <div class="details" id="details"></div>
+      <span class="ort" id="ort">Lade …</span>
+    </div>
+    <div class="jetzt">
+      <span class="symbol" id="symbol"></span>
+      <span class="temp" id="temp"></span>
+      <span class="wind" id="wind"></span>
+      <span class="sonne" id="sonne"></span>
+      <div class="modelle" id="modelle" title="Wettermodell wählen"></div>
+    </div>
+  </div>
+
+  <div class="karte">
+    <div class="kopf" id="kurzTitel">Nächste 6 Stunden</div>
+    <div class="diagramm-rahmen"><svg id="kurz" class="diagramm"></svg></div>
+  </div>
+
+  <div class="karte">
+    <div class="kopf" id="diagrammTitel">Kompakte Vorhersage</div>
+    <div class="diagramm-rahmen"><svg id="diagramm" class="diagramm"></svg></div>
+  </div>
+
+  <div class="karte">
+    <div class="kopf" id="trendTitel">14 Tage</div>
+    <div class="diagramm-rahmen"><svg id="trend" class="diagramm"></svg></div>
+  </div>
+</div>
+
+<div class="rechts">
+  <div class="karte" id="radarBox">
+    <div class="kopf kopf-zeile">
+      <span id="radarTitel">Regenradar</span>
+      <span class="umschalter"><button id="ansichtKarte" class="aktiv">Karte</button><button id="ansichtGrob">Grob</button></span>
+    </div>
+    <div class="ansage" id="ansage">Regenvorhersage wird geladen …</div>
+    <div id="radarKarte"></div>
+    <div class="zeitleiste">
+      <button id="abspielen" title="Letzte 2 Stunden abspielen">▶</button>
+      <input type="range" id="radarZeit" min="0" max="0" value="0" aria-label="Radarzeit">
+      <span class="zeit-text" id="radarZeitText">–</span>
+    </div>
+    <div class="legende-radar">
+      <span><i style="background:#9ecbff"></i>leicht</span>
+      <span><i style="background:#2f86e6"></i>mäßig</span>
+      <span><i style="background:#ffd21f"></i>stark</span>
+      <span><i style="background:#e0442e"></i>sehr stark</span>
+    </div>
+    <div class="unterzeile">
+      Regen an deinem Ort, nächste 2 Stunden
+      <div class="balken" id="balken"></div>
+      <div class="balken-zeit" id="balkenZeit"></div>
+    </div>
+  </div>
+</div>
+</main>
+
+<script>
+// Wettercode -> Symbol + Text (WMO-Codes)
+function wetter(code) {
+  if (code === 0) return ["klar", "klar"];
+  if (code <= 2)  return ["teils", "leicht bewölkt"];
+  if (code === 3) return ["wolke", "bedeckt"];
+  if (code <= 48) return ["nebel", "Nebel"];
+  if (code <= 57) return ["niesel", "Niesel"];
+  if (code <= 67) return ["regen", "Regen"];
+  if (code <= 77) return ["schnee", "Schnee"];
+  if (code <= 82) return ["schauer", "Schauer"];
+  if (code <= 86) return ["schnee", "Schneeschauer"];
+  return ["gewitter", "Gewitter"];
+}
+
+// Eigene Wetter-Icons: kräftige Sonne, dicke Mondsichel, geschichtete weiche Wolken
+function icon(code, tag, groesse, x, y) {
+  const art = wetter(code)[0];
+
+  const sonne = (cx, cy, r) => {
+    let p = "";
+    for (let k = 0; k < 24; k++) {
+      const w = k * Math.PI / 12, rr = k % 2 ? r * 1.0 : r * 1.55;
+      p += (k ? "L" : "M") + (cx + Math.cos(w) * rr).toFixed(2) + "," + (cy + Math.sin(w) * rr).toFixed(2);
+    }
+    return `<path d="${p}Z" fill="#ffb300"/><circle cx="${cx}" cy="${cy}" r="${r * 0.92}" fill="#ffd21f"/>`;
+  };
+  const mond = (cx, cy, r) => {
+    const w1 = -100 * Math.PI / 180, w2 = 10 * Math.PI / 180;
+    const p1 = (cx + r * Math.cos(w1)).toFixed(2) + "," + (cy + r * Math.sin(w1)).toFixed(2);
+    const p2 = (cx + r * Math.cos(w2)).toFixed(2) + "," + (cy + r * Math.sin(w2)).toFixed(2);
+    return `<path d="M${p1} A${r},${r} 0 1 0 ${p2} A${r * 0.85},${r * 0.85} 0 0 1 ${p1}Z" fill="#ffc928"/>`;
+  };
+
+  // Wolke aus Kreisen: erst Kontur, dann Füllung, unten ein Schatten für Tiefe
+  const wolkenform = (dx, dy, f, farbe, extra) =>
+    `<g transform="translate(${dx},${dy}) scale(${f})" fill="${farbe}" ${extra || ""}>
+       <circle cx="10" cy="19" r="5.2"/><circle cx="16.5" cy="14.5" r="7"/><circle cx="23" cy="18.5" r="5.6"/>
+       <rect x="10" y="17" width="13" height="7.2" rx="1"/></g>`;
+  const wolke = (dx, dy, f, hell, dunkel) =>
+    wolkenform(dx, dy, f, "#7d8996", 'stroke="#7d8996" stroke-width="2.2"')
+    + wolkenform(dx, dy + 1.2, f, dunkel)
+    + wolkenform(dx, dy - 0.4, f, hell);
+
+  const tropfen = (liste) => liste.map(([px, py]) =>
+    `<path d="M${px},${py} q2.6,3.6 0,5.4 q-2.6,-1.8 0,-5.4Z" fill="#2f86e6"/>`).join("");
+  const flocke = (px, py) => {
+    let l = "";
+    for (let a = 0; a < 180; a += 60) {
+      const w = a * Math.PI / 180;
+      l += `<line x1="${px - Math.cos(w) * 2.6}" y1="${py - Math.sin(w) * 2.6}" x2="${px + Math.cos(w) * 2.6}" y2="${py + Math.sin(w) * 2.6}"/>`;
+    }
+    return `<g stroke="#5aa7f0" stroke-width="1.4" stroke-linecap="round">${l}</g>`;
+  };
+
+  let s = "";
+  if (art === "klar") s = tag ? sonne(16, 16, 7.4) : mond(16, 16, 10.5);
+  else if (art === "teils") s = (tag ? sonne(12, 11, 5.2) : mond(12.5, 10.5, 7)) + wolke(3, 4, 0.9, "#ffffff", "#d9dfe6");
+  else if (art === "wolke") s = wolke(-3, -3.5, 0.95, "#9ba6b2", "#87929e") + wolke(2.5, 3, 0.95, "#e4e8ed", "#c7ced6");
+  else if (art === "nebel") s = [12, 17, 22, 27].map((py, i) =>
+    `<line x1="${5 + (i % 2) * 3}" y1="${py}" x2="${27 - (i % 2) * 3}" y2="${py}" stroke="#8d98a5" stroke-width="2.4" stroke-linecap="round"/>`).join("");
+  else if (art === "niesel") s = wolke(0, -4, 1, "#d6dce3", "#b8c1cb") + tropfen([[12, 23.5], [20, 23.5]]);
+  else if (art === "regen") s = wolke(0, -4, 1, "#aab4bf", "#8e99a5") + tropfen([[10, 23], [16, 25], [22, 23]]);
+  else if (art === "schauer") s = (tag ? sonne(10, 8, 4.6) : mond(10, 8, 5.5)) + wolke(2, -2, 0.92, "#e0e5ea", "#c2cad3") + tropfen([[13, 24.5], [20, 24.5]]);
+  else if (art === "schnee") s = wolke(0, -4, 1, "#e4e8ed", "#c7ced6") + flocke(11, 26) + flocke(17, 28.5) + flocke(23, 26);
+  else s = wolke(0, -4, 1, "#7e8a97", "#66717d") + `<path d="M17.5,18 L12,26 H16 L13.5,32 L21.5,23 H17.2 L20,18Z" fill="#ffc400"/>`;
+
+  const pos = x !== undefined ? ` x="${x}" y="${y}"` : "";
+  return `<svg${pos} width="${groesse}" height="${groesse}" viewBox="0 0 32 32" style="overflow:visible">${s}</svg>`;
+}
+
+// Wählbare Wettermodelle (alle über Open-Meteo)
+const MODELLE = [
+  { id: "icon_seamless", name: "ICON", info: "Deutscher Wetterdienst – fein aufgelöst, für Deutschland meist erste Wahl" },
+  { id: "ecmwf_ifs025", name: "ECMWF", info: "Europäisches Zentrum – gilt mittelfristig als bestes Globalmodell" },
+  { id: "meteofrance_seamless", name: "Météo-France", info: "Französischer Wetterdienst (AROME/ARPEGE) – gute zweite Meinung" }
+];
+let modell = "icon_seamless";
+try { modell = localStorage.getItem("wettermodell") || modell; } catch (e) {}
+let letzterOrt = null;
+
+function zeigeModelle() {
+  document.getElementById("modelle").innerHTML = MODELLE.map(m =>
+    `<button class="${m.id === modell ? "aktiv" : ""}" data-id="${m.id}" title="${m.info}">${m.name}</button>`).join("");
+  document.querySelectorAll("#modelle button").forEach(b => b.onclick = () => {
+    modell = b.dataset.id;
+    try { localStorage.setItem("wettermodell", modell); } catch (e) {}
+    zeigeModelle();
+    if (letzterOrt) ladeWetter(...letzterOrt);
+  });
+}
+zeigeModelle();
+
+async function ladeWetter(lat, lon, name) {
+  letzterOrt = [lat, lon, name];
+  const modellName = MODELLE.find(m => m.id === modell).name;
+  document.getElementById("ort").textContent = name;
+  document.getElementById("diagrammTitel").textContent = "Kompakte Vorhersage für " + name + " · " + modellName;
+  const url = "https://api.open-meteo.com/v1/forecast"
+    + "?latitude=" + lat + "&longitude=" + lon
+    + "&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,precipitation,is_day"
+    + "&hourly=temperature_2m,weather_code,precipitation_probability,precipitation,wind_speed_10m,wind_direction_10m,is_day"
+    + "&forecast_hours=72&timezone=auto&models=" + modell;
+  try {
+    const d = await (await fetch(url)).json();
+    if (d.error) throw new Error(d.reason);
+    const c = d.current;
+    const text = wetter(c.weather_code)[1];
+    document.getElementById("symbol").innerHTML = icon(c.weather_code, c.is_day, 56);
+    document.getElementById("temp").textContent = Math.round(c.temperature_2m) + " °C";
+    document.getElementById("details").textContent =
+      text + " · Wolken " + c.cloud_cover + " % · Regen " + c.precipitation + " mm";
+
+    // Windanzeige: Pfeil zeigt, wohin der Wind weht, dazu Richtung (woher) und Stärke
+    document.getElementById("wind").innerHTML =
+      `<svg width="40" height="40" viewBox="-20 -20 40 40"><circle r="18" fill="none" stroke="currentColor" stroke-opacity="0.3"/>
+         <g transform="rotate(${c.wind_direction_10m + 180})">
+           <line x1="0" y1="11" x2="0" y2="-11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+           <path d="M-5.5,-5 L0,-12 L5.5,-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+         </g></svg>
+       <span><div class="wind-wert">${Math.round(c.wind_speed_10m)} km/h</div>
+       <div class="wind-richtung">Böen ${Math.round(c.wind_gusts_10m)} km/h</div></span>`;
+
+    zeigeSonne(lat, lon, d.utc_offset_seconds || 0);
+
+    const h = d.hourly;
+    zeichneDiagramm(h, "diagramm", {
+      marke: t => t.slice(14, 16) === "00" && +t.slice(11, 13) % 3 === 0,
+      zeit: t => t.slice(11, 13), tage: true, grad: 4, mmMin: 1, unten: 330
+    });
+    ladeKurz(lat, lon, h);
+    ladeTrend(lat, lon);
+    radarOrt(lat, lon, name);
+  } catch (e) {
+    document.getElementById("ort").innerHTML = '<span class="fehler">Wetterdaten konnten nicht geladen werden (' + e.message + ').</span>';
+  }
+}
+
+// Nächste 6 Stunden in 15-Minuten-Schritten (bei ICON in Deutschland aus ICON-D2); klappt das nicht, stündlich
+async function ladeKurz(lat, lon, h) {
+  const felder = ["temperature_2m", "weather_code", "precipitation", "wind_speed_10m", "wind_direction_10m", "is_day"];
+  let k = null;
+  try {
+    const url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
+      + "&minutely_15=" + felder.join(",") + "&forecast_minutely_15=25&timezone=auto&models=" + modell;
+    const d = await (await fetch(url)).json();
+    k = d.minutely_15;
+    if (!k || !k.time || k.temperature_2m.some(v => v === null)) k = null;
+  } catch (e) { k = null; }
+
+  if (k) {
+    // fehlende Werte aus der Stundenvorhersage ergänzen
+    for (const f of felder) {
+      if (!k[f] || k[f].some(v => v === null))
+        k[f] = k.time.map((t, i) => (k[f] && k[f][i] !== null) ? k[f][i] : h[f][Math.max(0, h.time.indexOf(t.slice(0, 13) + ":00"))]);
+    }
+    document.getElementById("kurzTitel").textContent = "Nächste 6 Stunden · Viertelstunden · " + MODELLE.find(m => m.id === modell).name;
+    regenAnsage(k, 15);
+    zeichneDiagramm(k, "kurz", {
+      marke: t => t.slice(14, 16) === "00" || t.slice(14, 16) === "30",
+      zeit: t => t.slice(11, 16), tage: false, grad: 1, mmMin: 0.2, unten: 250
+    });
+  } else {
+    const st = {};
+    for (const f of ["time", ...felder]) st[f] = h[f].slice(0, 7);
+    document.getElementById("kurzTitel").textContent = "Nächste 6 Stunden · " + MODELLE.find(m => m.id === modell).name;
+    regenAnsage(st, 60);
+    zeichneDiagramm(st, "kurz", {
+      marke: () => true, zeit: t => t.slice(11, 16), tage: false, grad: 1, mmMin: 0.5, unten: 250
+    });
+  }
+}
+
+// Diagramm im Kompakt-Stil: Symbole über der Kurve, Achsen links °C / rechts mm, Windpfeile an den Marken
+// Breite des Diagramm-Rahmens: unter 640 px wird das Diagramm in echten Pixeln gezeichnet (Handy hochkant)
+function breite(ziel) {
+  const el = document.getElementById(ziel).parentElement;
+  return Math.round(el.clientWidth || 1000);
+}
+const merker = {};
+function merke(ziel, fn, args) { merker[ziel] = { fn, args, w: breite(ziel) }; }
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    for (const z in merker) if (breite(z) !== merker[z].w) merker[z].fn(...merker[z].args);
+  }, 200);
+});
+
+function zeichneDiagramm(h, ziel, o) {
+  merke(ziel, zeichneDiagramm, [h, ziel, o]);
+  const bw = breite(ziel), schmal = bw < 640;
+  const W = schmal ? bw : 1000, L = schmal ? 30 : 46, R = schmal ? 30 : 60;
+  const oben = o.tage ? (schmal ? 44 : 52) : (schmal ? 28 : 34);
+  const unten = schmal ? Math.round(o.unten * 0.75) : o.unten, H = unten + (schmal ? 44 : 54);
+  const n = h.time.length;
+  const schritt = (W - L - R) / n;
+  const x = i => L + (i + 0.5) * schritt;
+
+  // Temperaturachse in 4-Grad-Schritten, oben Platz für die Symbole
+  const temps = h.temperature_2m;
+  const tMin = Math.floor((Math.min(...temps) - o.grad / 4) / o.grad) * o.grad;
+  const tMax = Math.ceil((Math.max(...temps) + o.grad) / o.grad) * o.grad;
+  const yT = t => unten - (t - tMin) / (tMax - tMin) * (unten - oben);
+  const linien = Math.round((tMax - tMin) / o.grad);
+
+  // Regenachse rechts passend zu den Gitterlinien (mindestens 1 mm pro Linie)
+  const proLinie = Math.max(o.mmMin, Math.ceil(Math.max(...h.precipitation) / linien / o.mmMin) * o.mmMin);
+  const pMax = proLinie * linien;
+  const yP = p => unten - p / pMax * (unten - oben);
+
+  const tage = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+  const monate = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+  let s = "";
+
+  // Marken (Uhrzeit, Symbol, Wind) ausdünnen, damit sie mindestens 34 px auseinander liegen
+  const alle = [];
+  for (let i = 0; i < n; i++) if (o.marke(h.time[i])) alle.push(i);
+  const abstandMarke = alle.length > 1 ? (alle[1] - alle[0]) * schritt : 999;
+  const jede = Math.max(1, Math.ceil((schmal ? (o.tage ? 22 : 34) : 0) / abstandMarke));
+  const marken = new Set(alle.filter((_, k) => k % jede === 0));
+  const istMarke = i => marken.has(i);
+
+  // Hintergrund: Tag etwas heller, Nacht dunkler
+  s += `<rect x="${L}" y="${oben}" width="${W - L - R}" height="${unten - oben}" fill="rgba(128,128,128,0.10)"/>`;
+  for (let i = 0; i < n; i++) {
+    if (h.is_day[i] === 0)
+      s += `<rect x="${L + i * schritt}" y="${oben}" width="${schritt + 0.5}" height="${unten - oben}" fill="rgba(10,20,50,0.22)"/>`;
+  }
+
+  // Gitterlinien mit Beschriftung links (°C) und rechts (mm)
+  for (let k = 0; k <= linien; k++) {
+    const t = tMin + k * o.grad, y = yT(t);
+    s += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="rgba(128,128,128,${k === 0 ? 0.7 : 0.3})"/>`;
+    s += `<text x="${L - 5}" y="${y + 4}" text-anchor="end">${t}${schmal ? "°" : "°C"}</text>`;
+    s += `<text x="${W - R + 5}" y="${y + 4}" fill="#5b9be0" style="fill:#5b9be0">${String(+(k * proLinie).toFixed(1)).replace(".", ",")}${schmal ? "" : " mm"}</text>`;
+  }
+
+  if (schmal) s += `<text x="${W - R + 5}" y="${oben - 8}" style="fill:#5b9be0;font-size:10px">mm</text>`;
+
+  // Uhrzeiten oben alle 3 Stunden, Tagesname in der Mitte jedes Tages
+  for (let i = 0; i < n; i++) {
+    const std = +h.time[i].slice(11, 13);
+    if (istMarke(i)) {
+      s += `<line x1="${x(i)}" x2="${x(i)}" y1="${oben}" y2="${unten}" stroke="rgba(128,128,128,0.12)"/>`;
+      s += `<text x="${x(i)}" y="${schmal ? 13 : 16}" text-anchor="middle">${o.zeit(h.time[i])}</text>`;
+    }
+    if (o.tage && std === 12 && h.time[i].slice(14, 16) === "00") {
+      const d = new Date(h.time[i]);
+      s += schmal
+        ? `<text x="${x(i)}" y="30" text-anchor="middle" style="font-size:12px"><tspan style="font-weight:700">${tage[d.getDay()]}</tspan> ${d.getDate()}.${d.getMonth() + 1}.</text>`
+        : `<text x="${x(i)}" y="38" text-anchor="middle" style="font-size:15px"><tspan style="font-weight:700">${tage[d.getDay()]}</tspan>, ${d.getDate()}.${monate[d.getMonth()]}</text>`;
+    }
+  }
+
+  // Regenbalken
+  for (let i = 0; i < n; i++) {
+    const p = h.precipitation[i];
+    if (p > 0) s += `<rect x="${x(i) - schritt * 0.4}" y="${yP(p)}" width="${schritt * 0.8}" height="${unten - yP(p)}" fill="#3a86d4" opacity="0.75"><title>${p} mm</title></rect>`;
+  }
+
+  // Temperaturkurve, dünn
+  const punkte = temps.map((t, i) => x(i).toFixed(1) + "," + yT(t).toFixed(1)).join(" ");
+  s += `<polyline points="${punkte}" fill="none" stroke="#d0213a" stroke-width="1.8" stroke-linejoin="round"/>`;
+
+  // Wettersymbole alle 3 Stunden, knapp über der Kurve
+  const g = schmal ? Math.min(22, Math.max(16, abstandMarke * jede - 6)) : 26, abstand = schmal ? 5 : 8;
+  for (let i = 0; i < n; i++) {
+    if (!istMarke(i)) continue;
+    s += `<g><title>${h.time[i].slice(11, 16)} · ${Math.round(temps[i])}°C · ${wetter(h.weather_code[i])[1]}</title>`
+       + icon(h.weather_code[i], h.is_day[i], g, x(i) - g / 2, Math.max(oben - 6, yT(temps[i]) - g - abstand)) + `</g>`;
+  }
+
+  // Windpfeile alle 3 Stunden unter der Grafik (zeigen, wohin der Wind weht)
+  for (let i = 0; i < n; i++) {
+    if (!istMarke(i)) continue;
+    const dreh = h.wind_direction_10m[i] + 180;
+    s += `<g transform="translate(${x(i)},${unten + (schmal ? 15 : 18)}) rotate(${dreh})${schmal ? " scale(0.8)" : ""}">
+            <title>Wind ${Math.round(h.wind_speed_10m[i])} km/h</title>
+            <line x1="0" y1="8" x2="0" y2="-8" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M-3.5,-4 L0,-9 L3.5,-4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          </g>`;
+    s += `<text x="${x(i)}" y="${unten + (schmal ? 38 : 46)}" text-anchor="middle" style="font-size:${schmal ? 11 : 12}px">${Math.round(h.wind_speed_10m[i])}</text>`;
+  }
+
+  const svg = document.getElementById(ziel);
+  svg.classList.toggle("schmal", schmal);
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.style.color = getComputedStyle(document.body).color;
+  svg.innerHTML = s;
+}
+
+// Sonnenauf-/-untergang und bürgerliche Dämmerung (Sonne 6° unter dem Horizont), selbst berechnet
+function sonnenZeiten(lat, lon, jahr, monat, tag, hoehe) {
+  const rad = Math.PI / 180;
+  const jd = Date.UTC(jahr, monat - 1, tag, 12) / 86400000 + 2440587.5;
+  const n = Math.round(jd - 2451545.0 + 0.0008);
+  const js = n - lon / 360;
+  const M = (357.5291 + 0.98560028 * js) % 360;
+  const C = 1.9148 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 0.0003 * Math.sin(3 * M * rad);
+  const lam = (M + C + 180 + 102.9372) % 360;
+  const transit = 2451545.0 + js + 0.0053 * Math.sin(M * rad) - 0.0069 * Math.sin(2 * lam * rad);
+  const dek = Math.asin(Math.sin(lam * rad) * Math.sin(23.4397 * rad));
+  const cosW = (Math.sin(hoehe * rad) - Math.sin(lat * rad) * Math.sin(dek)) / (Math.cos(lat * rad) * Math.cos(dek));
+  if (cosW < -1 || cosW > 1) return [null, null];
+  const w = Math.acos(cosW) / rad;
+  const ms = j => (j - 2440587.5) * 86400000;
+  return [ms(transit - w / 360), ms(transit + w / 360)];
+}
+
+function zeigeSonne(lat, lon, versatz) {
+  const ort = new Date(Date.now() + versatz * 1000);
+  const [j, m, t] = [ort.getUTCFullYear(), ort.getUTCMonth() + 1, ort.getUTCDate()];
+  const uhr = ms => {
+    if (ms === null) return "–";
+    const d = new Date(ms + versatz * 1000);
+    return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+  };
+  const [auf, unter] = sonnenZeiten(+lat, +lon, j, m, t, -0.833);
+  const [dMorgen, dAbend] = sonnenZeiten(+lat, +lon, j, m, t, -6);
+  document.getElementById("sonne").innerHTML =
+    `<div><span class="pfeil">▲</span><small>Aufgang</small><b>${uhr(auf)}</b></div>
+     <div><small>Dämmerung</small><b>${uhr(dMorgen)}</b></div>
+     <div><span class="pfeil">▼</span><small>Untergang</small><b>${uhr(unter)}</b></div>
+     <div><small>Dämmerung</small><b>${uhr(dAbend)}</b></div>`;
+}
+
+// 14-Tage-Trend: nur ECMWF rechnet so weit (ICON ca. 7 Tage, Météo-France ca. 4 Tage)
+async function ladeTrend(lat, lon) {
+  const felder = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_direction_10m_dominant";
+  const basis = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
+    + "&daily=" + felder + "&forecast_days=14&timezone=auto";
+  try {
+    let d = await (await fetch(basis + "&models=ecmwf_ifs025")).json();
+    let quelle = "ECMWF";
+    if (d.error || !d.daily || d.daily.temperature_2m_max.some(v => v === null)) {
+      d = await (await fetch(basis)).json();
+      quelle = "Open-Meteo Mix";
+    }
+    document.getElementById("trendTitel").textContent = "14 Tage · " + quelle;
+    zeichneTrend(d.daily);
+  } catch (e) {
+    document.getElementById("trendTitel").textContent = "14 Tage – konnte nicht geladen werden";
+  }
+}
+
+function zeichneTrend(t) {
+  merke("trend", zeichneTrend, [t]);
+  const bw = breite("trend"), schmal = bw < 640;
+  const W = schmal ? bw : 1000, L = schmal ? 26 : 46, R = schmal ? 4 : 20, n = t.time.length;
+  const spalte = (W - L - R) / n;
+  const x = i => L + (i + 0.5) * spalte;
+  const ig = schmal ? Math.max(14, Math.min(24, spalte - 3)) : 34;
+  const oben = schmal ? 74 : 100, unten = schmal ? 220 : 280, regenOben = unten + (schmal ? 14 : 20), regenUnten = unten + (schmal ? 52 : 72), H = regenUnten + (schmal ? 82 : 94);
+  const klein = schmal ? 10 : 12;
+
+  const maxs = t.temperature_2m_max, mins = t.temperature_2m_min;
+  const lo = Math.min(...mins), hi = Math.max(...maxs);
+  const stufe = hi - lo > 16 ? 4 : 2;
+  const tMin = Math.floor((lo - 1) / stufe) * stufe, tMax = Math.ceil((hi + 2) / stufe) * stufe;
+  const yT = v => unten - (v - tMin) / (tMax - tMin) * (unten - oben);
+  const rMax = Math.max(5, ...t.precipitation_sum.map(v => v || 0));
+  const yR = v => regenUnten - v / rMax * (regenUnten - regenOben);
+  const tage = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+  let s = "";
+
+  // Wochenende leicht hinterlegt, Spaltentrenner
+  for (let i = 0; i < n; i++) {
+    const d = new Date(t.time[i] + "T12:00");
+    if (d.getDay() === 0 || d.getDay() === 6)
+      s += `<rect x="${L + i * spalte}" y="0" width="${spalte}" height="${H}" fill="rgba(128,128,128,0.10)"/>`;
+    if (i > 0) s += `<line x1="${L + i * spalte}" x2="${L + i * spalte}" y1="0" y2="${H}" stroke="rgba(128,128,128,0.15)"/>`;
+    s += `<text x="${x(i)}" y="${schmal ? 14 : 18}" text-anchor="middle" style="font-weight:700">${i === 0 && !schmal ? "Heute" : tage[d.getDay()]}</text>`;
+    s += `<text x="${x(i)}" y="${schmal ? 28 : 36}" text-anchor="middle"${schmal ? ' style="font-size:10px"' : ""}>${schmal ? d.getDate() + "." : d.getDate() + "." + (d.getMonth() + 1) + "."}</text>`;
+    s += `<g><title>${maxs[i]}° / ${mins[i]}° · ${wetter(t.weather_code[i])[1]}</title>` + icon(t.weather_code[i], 1, ig, x(i) - ig / 2, schmal ? 36 : 46) + `</g>`;
+  }
+
+  // Gitterlinien Temperatur
+  for (let v = tMin; v <= tMax; v += stufe) {
+    s += `<line x1="${L}" x2="${W - R}" y1="${yT(v)}" y2="${yT(v)}" stroke="rgba(128,128,128,0.25)"/>`;
+    s += `<text x="${L - 4}" y="${yT(v) + 4}" text-anchor="end">${v}°</text>`;
+  }
+
+  // Band zwischen Tiefst- und Höchstwert, dann beide Linien mit Werten
+  const oberLinie = maxs.map((v, i) => `${x(i).toFixed(1)},${yT(v).toFixed(1)}`);
+  const unterLinie = mins.map((v, i) => `${x(i).toFixed(1)},${yT(v).toFixed(1)}`).reverse();
+  s += `<polygon points="${oberLinie.concat(unterLinie).join(" ")}" fill="rgba(214,69,65,0.12)"/>`;
+  s += `<polyline points="${oberLinie.join(" ")}" fill="none" stroke="#d0213a" stroke-width="2"/>`;
+  s += `<polyline points="${mins.map((v, i) => `${x(i).toFixed(1)},${yT(v).toFixed(1)}`).join(" ")}" fill="none" stroke="#3a86d4" stroke-width="2"/>`;
+  for (let i = 0; i < n; i++) {
+    s += `<circle cx="${x(i)}" cy="${yT(maxs[i])}" r="${schmal ? 2.2 : 3}" fill="#d0213a"/><circle cx="${x(i)}" cy="${yT(mins[i])}" r="${schmal ? 2.2 : 3}" fill="#3a86d4"/>`;
+    s += `<text x="${x(i)}" y="${yT(maxs[i]) - (schmal ? 6 : 8)}" text-anchor="middle" style="fill:#e05a6a;font-weight:600">${Math.round(maxs[i])}°</text>`;
+    s += `<text x="${x(i)}" y="${yT(mins[i]) + (schmal ? 15 : 19)}" text-anchor="middle" style="fill:#5b9be0;font-weight:600">${Math.round(mins[i])}°</text>`;
+  }
+
+  // Regen pro Tag mit Menge und Wahrscheinlichkeit
+  s += `<text x="${L - 4}" y="${regenUnten}" text-anchor="end" style="fill:#5b9be0">mm</text>`;
+  s += `<line x1="${L}" x2="${W - R}" y1="${regenUnten}" y2="${regenUnten}" stroke="rgba(128,128,128,0.4)"/>`;
+  for (let i = 0; i < n; i++) {
+    const p = t.precipitation_sum[i] || 0;
+    const w = t.precipitation_probability_max ? t.precipitation_probability_max[i] : null;
+    if (p > 0) s += `<rect x="${x(i) - spalte * 0.3}" y="${yR(p)}" width="${spalte * 0.6}" height="${regenUnten - yR(p)}" fill="#3a86d4" opacity="0.8"/>`;
+    const menge = p >= 0.1 ? (schmal && p >= 10 ? String(Math.round(p)) : String(+p.toFixed(1)).replace(".", ",")) : "–";
+    s += `<text x="${x(i)}" y="${regenUnten + (schmal ? 14 : 17)}" text-anchor="middle" style="fill:#5b9be0;font-weight:600">${menge}</text>`;
+    if (w !== null && w !== undefined) s += `<text x="${x(i)}" y="${regenUnten + (schmal ? 28 : 34)}" text-anchor="middle" style="font-size:${klein}px">${w}${schmal ? "" : " %"}</text>`;
+  }
+
+  // Wind: Pfeil (wohin er weht) und Spitzenwert
+  for (let i = 0; i < n; i++) {
+    const dreh = (t.wind_direction_10m_dominant[i] || 0) + 180;
+    s += `<g transform="translate(${x(i)},${H - (schmal ? 28 : 34)}) rotate(${dreh})${schmal ? " scale(0.8)" : ""}">
+            <line x1="0" y1="7" x2="0" y2="-7" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M-3.5,-3 L0,-8 L3.5,-3" fill="none" stroke="currentColor" stroke-width="1.5"/></g>`;
+    s += `<text x="${x(i)}" y="${H - (schmal ? 6 : 8)}" text-anchor="middle" style="font-size:${klein}px">${Math.round(t.wind_speed_10m_max[i])}</text>`;
+  }
+
+  const svg = document.getElementById("trend");
+  svg.classList.toggle("schmal", schmal);
+  if (schmal) s += `<text x="${L - 4}" y="${regenUnten + 28}" text-anchor="end" style="font-size:10px">%</text><text x="${L - 4}" y="${H - 6}" text-anchor="end" style="font-size:9px">km/h</text>`;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.style.color = getComputedStyle(document.body).color;
+  svg.innerHTML = s;
+}
+
+// ---------- Regenradar ----------
+// RainViewer liefert die letzten 2 Stunden in 10-Minuten-Bildern.
+let karte = null, basisEbene = null, radarEbenen = [], radarBilder = [], radarHost = "", radarIndex = 0, grob = false, abspielTimer = null, ortEbenen = [];
+
+function initRadar() {
+  if (!window.L) {
+    document.getElementById("radarKarte").innerHTML = '<p class="fehler" style="padding:12px">Kartenbibliothek konnte nicht geladen werden (Internet?).</p>';
+    return;
+  }
+  const dunkel = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
+  karte = L.map("radarKarte", { zoomControl: true }).setView([49.76, 9.52], 9);
+  // Kartengrund von Esri (graue Karte ohne Schlüssel), darüber Ortsnamen
+  const esri = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_" + (dunkel ? "Dark" : "Light") + "_Gray_";
+  basisEbene = L.tileLayer(esri + "Base/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 12, attribution: "Karte © Esri, HERE, Garmin, © OpenStreetMap"
+  }).addTo(karte);
+  L.tileLayer(esri + "Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 12, pane: "shadowPane" }).addTo(karte);
+  ladeRadarBilder();
+  setInterval(ladeRadarBilder, 10 * 60 * 1000);
+}
+
+async function ladeRadarBilder() {
+  try {
+    const d = await (await fetch("https://api.rainviewer.com/public/weather-maps.json")).json();
+    radarHost = d.host;
+    radarBilder = (d.radar && d.radar.past) || [];
+    baueRadarEbenen();
+  } catch (e) {
+    document.getElementById("radarZeitText").textContent = "Radar nicht erreichbar";
+  }
+}
+
+// RainViewer liefert höchstens Zoomstufe 7; feiner wird nur vergrößert.
+// Ebenen werden erst geladen, wenn sie gebraucht werden (Limit: 100 Abrufe pro Minute).
+function radarEbene(i) {
+  if (!radarEbenen[i]) {
+    radarEbenen[i] = L.tileLayer(
+      radarHost + radarBilder[i].path + "/256/{z}/{x}/{y}/2/" + (grob ? "0" : "1") + "_1.png",
+      { opacity: 0, maxNativeZoom: 7, maxZoom: 12, className: "radar-ebene", attribution: "Radar © RainViewer" }
+    ).addTo(karte);
+  }
+  return radarEbenen[i];
+}
+
+function baueRadarEbenen() {
+  radarEbenen.forEach(e => e && karte.removeLayer(e));
+  radarEbenen = radarBilder.map(() => null);
+  const regler = document.getElementById("radarZeit");
+  regler.max = Math.max(0, radarBilder.length - 1);
+  zeigeRadarBild(radarBilder.length - 1);
+}
+
+function zeigeRadarBild(i) {
+  if (!radarBilder.length) return;
+  radarIndex = i;
+  radarEbene(i).setOpacity(0.75);
+  radarEbenen.forEach((e, k) => e && k !== i && e.setOpacity(0));
+  document.getElementById("radarZeit").value = i;
+  const t = new Date(radarBilder[i].time * 1000);
+  const hhmm = t.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  document.getElementById("radarZeitText").textContent = (i === radarBilder.length - 1 ? "jetzt " : "") + hhmm;
+}
+
+function radarOrt(lat, lon, name) {
+  if (!karte) return;
+  ortEbenen.forEach(e => karte.removeLayer(e));
+  const farbe = getComputedStyle(document.body).color;
+  ortEbenen = [10000, 20000, 30000].map(r => L.circle([lat, lon], { radius: r, color: farbe, weight: 1, opacity: 0.45, dashArray: "4 4", fill: false, interactive: false }).addTo(karte));
+  ortEbenen.push(L.circleMarker([lat, lon], { radius: 6, color: "#fff", weight: 2, fillColor: "#d0213a", fillOpacity: 1 }).addTo(karte).bindTooltip(name));
+  karte.setView([lat, lon], 9);
+  document.getElementById("radarTitel").textContent = "Regenradar · " + name.split(",")[0].replace("Mein Standort / ", "");
+}
+
+// Kurzansage + Balken aus der Kurzfrist-Vorhersage des gewählten Modells
+function regenAnsage(serie, minuten) {
+  const jetzt = Date.now();
+  const idx = serie.time.map((t, i) => i).filter(i => {
+    const t = new Date(serie.time[i]).getTime();
+    return t + minuten * 60000 > jetzt && t < jetzt + 2 * 3600000;
+  });
+  const proStunde = i => (serie.precipitation[i] || 0) * 60 / minuten;
+  const schwelle = 0.2;
+  const nass = idx.filter(i => proStunde(i) >= schwelle);
+  const uhr = i => serie.time[i].slice(11, 16);
+  let text;
+  if (!nass.length) text = "Die nächsten 2 Stunden bleibt es voraussichtlich trocken.";
+  else {
+    const start = nass[0];
+    let ende = start;
+    while (idx.includes(ende + 1) && proStunde(ende + 1) >= schwelle) ende++;
+    const maxR = Math.max(...nass.map(proStunde));
+    const staerke = maxR < 2.5 ? "leicht" : maxR < 7.6 ? "mäßig" : "kräftig";
+    const dauer = (ende - start + 1) * minuten;
+    const bis = idx.includes(ende + 1) ? " bis ca. " + uhr(ende + 1) + " Uhr" : " über 2 Stunden hinaus";
+    text = (start === idx[0] ? "Es regnet gerade, " + staerke + "," + bis + "."
+      : "Regen ab ca. " + uhr(start) + " Uhr, " + (idx.includes(ende + 1) ? "etwa " + dauer + " Minuten, " : "") + staerke + ".");
+  }
+  document.getElementById("ansage").innerHTML = '<span style="font-size:20px">☂</span><span>' + text + "</span>";
+
+  // Balken in Viertelstunden (bei Stundenwerten breiter)
+  const max = Math.max(1, ...idx.map(proStunde));
+  document.getElementById("balken").style.gridTemplateColumns = `repeat(${idx.length},1fr)`;
+  document.getElementById("balkenZeit").style.gridTemplateColumns = `repeat(${idx.length},1fr)`;
+  document.getElementById("balken").innerHTML = idx.map(i => {
+    const r = proStunde(i);
+    return r < schwelle ? '<div class="leer"></div>'
+      : `<div title="${r.toFixed(1)} mm/h" style="height:${Math.max(6, r / max * 46)}px;background:${r < 2.5 ? "#9ecbff" : r < 7.6 ? "#2f86e6" : "#ffd21f"}"></div>`;
+  }).join("");
+  document.getElementById("balkenZeit").innerHTML = idx.map((i, k) => `<span>${k % 2 === 0 || minuten === 60 ? uhr(i) : ""}</span>`).join("");
+}
+
+document.getElementById("radarZeit").oninput = e => { stoppeAbspielen(); zeigeRadarBild(+e.target.value); };
+function stoppeAbspielen() { clearInterval(abspielTimer); abspielTimer = null; document.getElementById("abspielen").textContent = "▶"; }
+document.getElementById("abspielen").onclick = () => {
+  if (abspielTimer) return stoppeAbspielen();
+  document.getElementById("abspielen").textContent = "❚❚";
+  let pause = 0;
+  if (radarIndex === radarBilder.length - 1) zeigeRadarBild(0);
+  abspielTimer = setInterval(() => {
+    if (radarIndex === radarBilder.length - 1) { if (++pause < 3) return; pause = 0; zeigeRadarBild(0); }
+    else zeigeRadarBild(radarIndex + 1);
+  }, 600);
+};
+function setzeAnsicht(istGrob) {
+  grob = istGrob;
+  document.getElementById("ansichtGrob").classList.toggle("aktiv", grob);
+  document.getElementById("ansichtKarte").classList.toggle("aktiv", !grob);
+  document.getElementById("radarBox").classList.toggle("grob", grob);
+  if (karte && radarBilder.length) baueRadarEbenen();
+  try { localStorage.setItem("radarAnsicht", grob ? "grob" : "karte"); } catch (e) {}
+}
+document.getElementById("ansichtKarte").onclick = () => setzeAnsicht(false);
+document.getElementById("ansichtGrob").onclick = () => setzeAnsicht(true);
+try { if (localStorage.getItem("radarAnsicht") === "grob") setzeAnsicht(true); } catch (e) {}
+initRadar();
+
+async function sucheStadt() {
+  const name = document.getElementById("stadt").value.trim();
+  if (!name) return;
+  document.getElementById("ort").textContent = "Suche " + name + " …";
+  const url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=de&name=" + encodeURIComponent(name);
+  let d;
+  try {
+    d = await (await fetch(url)).json();
+  } catch (e) {
+    document.getElementById("ort").innerHTML = '<span class="fehler">Keine Verbindung zu Open-Meteo. Datei bitte direkt im Browser öffnen (nicht in der Vorschau) und Internet prüfen.</span>';
+    return;
+  }
+  if (!d.results) {
+    document.getElementById("ort").innerHTML = '<span class="fehler">Ort nicht gefunden.</span>';
+    return;
+  }
+  const r = d.results[0];
+  ladeWetter(r.latitude, r.longitude, r.name + (r.admin1 ? ", " + r.admin1 : ""));
+}
+
+function meinStandort() {
+  if (!navigator.geolocation) return sucheStadt();
+  document.getElementById("ort").textContent = "Suche Standort …";
+  navigator.geolocation.getCurrentPosition(
+    async p => {
+      const lat = p.coords.latitude.toFixed(3), lon = p.coords.longitude.toFixed(3);
+      let name = "Mein Standort";
+      try {
+        const r = await (await fetch("https://nominatim.openstreetmap.org/reverse?format=json&zoom=12&accept-language=de&lat=" + lat + "&lon=" + lon)).json();
+        const a = r.address || {};
+        const ortName = a.city || a.town || a.village || a.municipality || a.suburb;
+        if (ortName) {
+          name = "Mein Standort / " + ortName;
+          document.getElementById("stadt").value = ortName;
+        }
+      } catch (e) { /* ohne Ortsnamen weiter */ }
+      ladeWetter(lat, lon, name);
+    },
+    () => {
+      document.getElementById("ort").innerHTML = '<span class="fehler">Standort nicht verfügbar, nehme die Stadt aus dem Suchfeld.</span>';
+      setTimeout(sucheStadt, 1500);
+    },
+    { timeout: 10000, maximumAge: 600000 }
+  );
+}
+
+document.getElementById("suchen").onclick = sucheStadt;
+document.getElementById("stadt").onkeydown = e => { if (e.key === "Enter") sucheStadt(); };
+document.getElementById("standort").onclick = meinStandort;
+
+sucheStadt(); // Start mit Wertheim
+</script>
+</body>
+</html>
