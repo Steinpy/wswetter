@@ -72,6 +72,11 @@
   .umschalter button.aktiv { background:rgba(255,255,255,0.28); }
   .ansage { display:flex; gap:10px; align-items:center; background:rgba(47,134,230,0.14); color:var(--text); border-radius:8px; padding:8px 12px; margin-bottom:12px; font-size:15px; }
   #radarKarte { height:330px; border-radius:8px; z-index:0; }
+  /* Kartenknöpfe näher am Rand */
+  #radarKarte .leaflet-top.leaflet-right .leaflet-control { margin:6px 6px 0 0; }
+  #radarKarte .leaflet-bottom.leaflet-right .leaflet-control { margin:0 6px 4px 0; }
+  #radarKarte .leaflet-bottom.leaflet-right .leaflet-control-attribution { margin:0; }
+
   .grob .radar-ebene img { image-rendering:pixelated; }
   .grob .leaflet-tile-pane > .leaflet-layer:first-child { opacity:0.45; }
   .zeitleiste { display:flex; align-items:center; gap:12px; margin-top:12px; }
@@ -90,6 +95,7 @@
   @media (max-width:480px) { .fee-bild { width:120px; } .fee-blase { font-size:14px; } }
   .fee-blase { position:relative; background:rgba(47,134,230,0.14); border-radius:12px; padding:12px 14px; font-size:15px; line-height:1.45; }
   .fee-blase::before { content:""; position:absolute; left:-9px; top:50%; margin-top:-9px; border:9px solid transparent; border-left:0; border-right-color:rgba(47,134,230,0.14); }
+  .version { text-align:center; font-size:11px; color:var(--muted); opacity:0.7; margin:4px 0 8px; }
   .unterzeile { border-top:1px solid rgba(128,128,128,0.25); margin-top:12px; padding-top:10px; font-size:13px; color:var(--muted); }
 </style>
 </head>
@@ -198,6 +204,7 @@
   </div>
 </div>
 </main>
+<footer class="version">Version 2 · 19.12.2026, 01:05</footer>
 
 <script>
 // Wettercode -> Symbol + Text (WMO-Codes)
@@ -634,11 +641,12 @@ function initRadar() {
     return;
   }
   const dunkel = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
-  karte = L.map("radarKarte", { zoomControl: true }).setView([49.76, 9.52], 9);
+  karte = L.map("radarKarte", { zoomControl: false }).setView([49.76, 9.52], 9);
+  L.control.zoom({ position: "topright", zoomInTitle: "Vergrößern", zoomOutTitle: "Verkleinern" }).addTo(karte);
 
-  // Knopf unter dem Zoom: springt zurück zum gewählten Ort
+  // Knopf unten rechts: springt zurück zum gewählten Ort
   const Zurueck = L.Control.extend({
-    options: { position: "topleft" },
+    options: { position: "bottomright" },
     onAdd() {
       const box = L.DomUtil.create("div", "leaflet-bar");
       const a = L.DomUtil.create("a", "", box);
