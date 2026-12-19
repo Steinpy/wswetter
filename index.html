@@ -42,7 +42,7 @@
   .sonne div { display:flex; align-items:baseline; gap:6px; white-space:nowrap; }
   .sonne small { color:var(--muted); font-size:12px; }
   .sonne b { font-weight:600; }
-  .sonne .pfeil { color:#ffb300; font-size:14px; }
+  .sonne .pfeil { display:inline-flex; align-self:center; }
   .wind-wert { font-size:22px; font-weight:600; line-height:1.1; }
   .wind-richtung { color:var(--muted); font-size:14px; }
   .details { color:var(--muted); min-height:1.2em; }
@@ -92,6 +92,16 @@
   .balken-zeit { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; font-size:11px; color:var(--muted); text-align:center; margin-top:4px; }
   .fee { display:flex; align-items:center; gap:16px; }
   .fee-bild { width:150px; flex:none; }
+  /* Handy hochkant: Symbol, Temperatur und Wind in einer Zeile */
+  @media (max-width:480px) {
+    .jetzt { gap:10px; }
+    .jetzt .temp { font-size:40px; white-space:nowrap; }
+    .jetzt .symbol svg { width:46px; height:46px; }
+    .jetzt .wind { margin-left:0; padding-left:10px; }
+    .jetzt .wind svg { width:34px; height:34px; }
+    .jetzt .wind-wert { font-size:19px; }
+    .jetzt .sonne { padding-left:0; border-left:0; flex-basis:100%; }
+  }
   @media (max-width:480px) { .fee-bild { width:120px; } .fee-blase { font-size:14px; } }
   .fee-blase { position:relative; background:rgba(47,134,230,0.14); border-radius:12px; padding:12px 14px; font-size:15px; line-height:1.45; }
   .fee-blase::before { content:""; position:absolute; left:-9px; top:50%; margin-top:-9px; border:9px solid transparent; border-left:0; border-right-color:rgba(47,134,230,0.14); }
@@ -204,7 +214,7 @@
   </div>
 </div>
 </main>
-<footer class="version">Version 2 · 19.12.2026, 01:05</footer>
+<footer class="version">Version 3 · 19.12.2026, 01:16</footer>
 
 <script>
 // Wettercode -> Symbol + Text (WMO-Codes)
@@ -528,9 +538,9 @@ function zeigeSonne(lat, lon, versatz) {
   const [auf, unter] = sonnenZeiten(+lat, +lon, j, m, t, -0.833);
   const [dMorgen, dAbend] = sonnenZeiten(+lat, +lon, j, m, t, -6);
   document.getElementById("sonne").innerHTML =
-    `<div><span class="pfeil">▲</span><small>Aufgang</small><b>${uhr(auf)}</b></div>
+    `<div><span class="pfeil">${icon(0, 1, 18)}</span><small>Aufgang</small><b>${uhr(auf)}</b></div>
      <div><small>Dämmerung</small><b>${uhr(dMorgen)}</b></div>
-     <div><span class="pfeil">▼</span><small>Untergang</small><b>${uhr(unter)}</b></div>
+     <div><span class="pfeil">${icon(0, 0, 18)}</span><small>Untergang</small><b>${uhr(unter)}</b></div>
      <div><small>Dämmerung</small><b>${uhr(dAbend)}</b></div>`;
 }
 
@@ -854,7 +864,7 @@ document.getElementById("suchen").onclick = sucheStadt;
 document.getElementById("stadt").onkeydown = e => { if (e.key === "Enter") sucheStadt(); };
 document.getElementById("standort").onclick = meinStandort;
 
-sucheStadt(); // Start mit Wertheim
+meinStandort(); // Start mit dem Gerätestandort, ohne Freigabe mit der Stadt aus dem Suchfeld
 </script>
 </body>
 </html>
