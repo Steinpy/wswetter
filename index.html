@@ -777,7 +777,7 @@ function regenAnsage(serie, minuten) {
   }
   document.getElementById("ansage").innerHTML = '<span style="font-size:20px">☂</span><span>' + text + "</span>";
 
-  // Balken in Viertelstunden (bei Stundenwerten breiter)
+  // Balken in Viertelstunden (bei Stundenwerten xxx breiter)
   const max = Math.max(1, ...idx.map(proStunde));
   document.getElementById("balken").style.gridTemplateColumns = `repeat(${idx.length},1fr)`;
   document.getElementById("balkenZeit").style.gridTemplateColumns = `repeat(${idx.length},1fr)`;
