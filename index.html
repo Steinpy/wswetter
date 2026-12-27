@@ -220,7 +220,7 @@
   </div>
 </div>
 </main>
-<footer class="version">Version 6 · 28.12.2026, 00:55</footer>
+<footer class="version">Version 7 · 28.12.2026, 01:00</footer>
 
 <script>
 // Wettercode -> Symbol + Text (WMO-Codes)
@@ -606,7 +606,7 @@ function zeigeSonne(lat, lon, versatz) {
 
 // 14-Tage-Trend: nur ECMWF rechnet so weit (ICON ca. 7 Tage, Météo-France ca. 4 Tage)
 async function ladeTrend(lat, lon) {
-  const felder = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_direction_10m_dominant";
+  const felder = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_direction_10m_dominant,sunshine_duration,wind_gusts_10m_max,apparent_temperature_max,apparent_temperature_min";
   const basis = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
     + "&daily=" + felder + "&forecast_days=14&timezone=auto";
   try {
@@ -618,9 +618,26 @@ async function ladeTrend(lat, lon) {
     }
     document.getElementById("trendTitel").textContent = "14 Tage · " + quelle;
     zeichneTrend(d.daily);
+    ladeStreuung(lat, lon, d.daily);
   } catch (e) {
     document.getElementById("trendTitel").textContent = "14 Tage – konnte nicht geladen werden";
   }
+}
+
+// Wie sicher ist die Prognose? Vier Modelle vergleichen: Spanne der Höchstwerte je Tag
+async function ladeStreuung(lat, lon, t) {
+  const modelle = ["ecmwf_ifs025", "gfs_seamless", "gem_seamless", "icon_seamless"];
+  try {
+    const d = await (await fetch("https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
+      + "&daily=temperature_2m_max,precipitation_sum&forecast_days=14&timezone=auto&models=" + modelle.join(","))).json();
+    if (!d.daily) return;
+    t.streuung = t.time.map((_, i) => {
+      const w = modelle.map(m => (d.daily["temperature_2m_max_" + m] || [])[i]).filter(v => v !== null && v !== undefined);
+      const r = modelle.map(m => (d.daily["precipitation_sum_" + m] || [])[i]).filter(v => v !== null && v !== undefined);
+      if (w.length < 2) return null;
+      return { temp: Math.max(...w) - Math.min(...w), regenMin: Math.min(...r), regenMax: Math.max(...r), anzahl: w.length };
+    });
+  } catch (e) { /* ohne Streuung weiter */ }
 }
 
 function zeichneTrend(t) {
@@ -696,9 +713,55 @@ function zeichneTrend(t) {
   const svg = document.getElementById("trend");
   svg.classList.toggle("schmal", schmal);
   if (schmal) s += `<text x="${L - 4}" y="${regenUnten + 28}" text-anchor="end" style="font-size:10px">%</text><text x="${L - 4}" y="${H - 6}" text-anchor="end" style="font-size:9px">km/h</text>`;
+  s += `<rect class="hover" style="display:none" y="0" width="${spalte}" height="${H}" fill="currentColor" fill-opacity="0.08"/>`;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.style.color = getComputedStyle(document.body).color;
   svg.innerHTML = s;
+  trendInfo(svg, t, { L, W, n, spalte, x });
+}
+
+// Einblendung bei den 14 Tagen: nur was im Diagramm fehlt
+function trendInfo(svg, t, g) {
+  const rahmen = svg.parentElement;
+  let box = rahmen.querySelector(".info");
+  if (!box) { box = document.createElement("div"); box.className = "info"; rahmen.appendChild(box); }
+  const spalteMark = svg.querySelector(".hover");
+  const tage = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
+  const zahl = v => (v === null || v === undefined) ? "–" : String(+v.toFixed(1)).replace(".", ",");
+
+  function zeige(ev) {
+    const r = svg.getBoundingClientRect();
+    const vx = (ev.clientX - r.left) * g.W / r.width;
+    const i = Math.max(0, Math.min(g.n - 1, Math.floor((vx - g.L) / g.spalte)));
+    spalteMark.setAttribute("x", g.L + i * g.spalte);
+    spalteMark.style.display = "";
+    const d = new Date(t.time[i] + "T12:00");
+    const sonne = t.sunshine_duration ? t.sunshine_duration[i] : null;
+    let sicher = "–";
+    const st = t.streuung && t.streuung[i];
+    if (st) {
+      const stufe = st.temp <= 2 ? ["hoch", "#5bbf6a"] : st.temp <= 4 ? ["mittel", "#e0b33a"] : ["gering", "#e05a6a"];
+      sicher = `<b style="color:${stufe[1]}">${stufe[0]}</b> <span style="opacity:.75">(Modelle ±${zahl(st.temp / 2)} °C)</span>`;
+    }
+    box.innerHTML = `<div class="info-kopf">${icon(t.weather_code[i], 1, 20)}${tage[d.getDay()]}</div>`
+      + `<div><span class="p" style="color:#ffd21f">●</span>Sonne: <b>${sonne === null || sonne === undefined ? "–" : zahl(sonne / 3600) + " h"}</b></div>`
+      + `<div><span class="p" style="color:#e05a6a">●</span>Gefühlt: <b>${zahl(t.apparent_temperature_max && t.apparent_temperature_max[i])} / ${zahl(t.apparent_temperature_min && t.apparent_temperature_min[i])} °C</b></div>`
+      + `<div><span class="p">●</span>Böen bis: <b>${t.wind_gusts_10m_max ? Math.round(t.wind_gusts_10m_max[i]) : "–"} km/h</b></div>`
+      + (st ? `<div><span class="p" style="color:#5b9be0">●</span>Regen je Modell: <b>${zahl(st.regenMin)}–${zahl(st.regenMax)} mm</b></div>` : "")
+      + `<div><span class="p">●</span>Sicherheit: ${sicher}</div>`;
+    box.style.display = "block";
+    const skal = r.width / g.W, rr = rahmen.getBoundingClientRect();
+    const bx = r.left - rr.left + g.x(i) * skal + rahmen.scrollLeft;
+    const bw = box.offsetWidth;
+    let left = bx + g.spalte * skal / 2 + 6;
+    if (left + bw > rahmen.scrollLeft + rahmen.clientWidth - 4) left = bx - g.spalte * skal / 2 - bw - 6;
+    left = Math.max(rahmen.scrollLeft + 4, left);
+    box.style.left = left + "px";
+    box.style.top = Math.round(r.height * 0.18) + "px";
+  }
+  svg.onpointermove = zeige;
+  svg.onpointerdown = zeige;
+  svg.onpointerleave = ev => { if (ev.pointerType === "mouse") { spalteMark.style.display = "none"; box.style.display = "none"; } };
 }
 
 // ---------- Regenradar ----------
