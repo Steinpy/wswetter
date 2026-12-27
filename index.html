@@ -10,7 +10,8 @@
   - 14 Tage:     Open-Meteo, Modell ECMWF (rechnet als einziges so weit)
   - Ortssuche:   https://geocoding-api.open-meteo.com/v1/search
   - Ortsname zum Gerätestandort: https://nominatim.openstreetmap.org/reverse (OpenStreetMap)
-  - Regenradar:  https://api.rainviewer.com/public/weather-maps.json (RainViewer, letzte 2 Stunden)
+  - Regenradar:  https://maps.dwd.de/geoserver/dwd/wms (Deutscher Wetterdienst, 2 Std. zurück + 2 Std. Vorhersage)
+                 außerhalb Deutschlands: https://api.rainviewer.com (letzte 2 Stunden)
   - Kartengrund: Esri „World Gray Canvas“ (ohne Schlüssel), Kartenbibliothek Leaflet (Open Source)
 -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
@@ -89,6 +90,9 @@
   .zeitleiste input { flex:1; padding:0; border:0; background:transparent; }
   .zeitleiste button { width:40px; height:36px; padding:0; }
   .zeit-text { min-width:92px; text-align:right; font-size:14px; color:var(--muted); }
+  .farben { font-size:12px; color:var(--muted); margin-top:10px; }
+  .farben img { display:block; max-width:100%; margin-top:6px; background:#fff; border-radius:4px; }
+  .legende-radar[hidden] { display:none; }
   .legende-radar { display:flex; gap:14px; font-size:12px; color:var(--muted); margin-top:10px; flex-wrap:wrap; }
   .legende-radar span { display:flex; align-items:center; gap:6px; }
   .legende-radar i { width:16px; height:10px; border-radius:2px; display:inline-block; }
@@ -163,11 +167,15 @@
     <div class="ansage" id="ansage">Regenvorhersage wird geladen …</div>
     <div id="radarKarte"></div>
     <div class="zeitleiste">
-      <button id="abspielen" title="Letzte 2 Stunden abspielen">▶</button>
+      <button id="abspielen" title="Radar abspielen">▶</button>
       <input type="range" id="radarZeit" min="0" max="0" value="0" aria-label="Radarzeit">
       <span class="zeit-text" id="radarZeitText">–</span>
     </div>
-    <div class="legende-radar">
+    <details id="farbenDwd" class="farben">
+      <summary>Farbskala</summary>
+      <img alt="Farbskala des DWD-Radars" loading="lazy" src="https://maps.dwd.de/geoserver/dwd/wms?service=WMS&version=1.1.1&request=GetLegendGraphic&format=image%2Fpng&width=20&height=20&layer=dwd%3ANiederschlagsradar">
+    </details>
+    <div class="legende-radar" id="farbenEigen" hidden>
       <span><i style="background:#9ecbff"></i>leicht</span>
       <span><i style="background:#2f86e6"></i>mäßig</span>
       <span><i style="background:#ffd21f"></i>stark</span>
@@ -220,7 +228,7 @@
   </div>
 </div>
 </main>
-<footer class="version">Version 7 · 28.12.2026, 01:00</footer>
+<footer class="version">Version 8 · 28.12.2026, 01:05</footer>
 
 <script>
 // Wettercode -> Symbol + Text (WMO-Codes)
@@ -765,7 +773,10 @@ function trendInfo(svg, t, g) {
 }
 
 // ---------- Regenradar ----------
-// RainViewer liefert die letzten 2 Stunden in 10-Minuten-Bildern.
+// In Deutschland: Radar des DWD (RV-Komposit), 2 Stunden zurück und 2 Stunden Vorhersage.
+// Sonst: RainViewer, nur die letzten 2 Stunden. Beide in 10-Minuten-Schritten.
+let radarDwd = true, radarJetzt = 0;
+function inDwdGebiet(lat, lon) { return lat >= 47.0 && lat <= 55.2 && lon >= 5.5 && lon <= 15.5; }
 let karte = null, basisEbene = null, radarEbenen = [], radarBilder = [], radarHost = "", radarIndex = 0, grob = false, abspielTimer = null, ortEbenen = [];
 
 function initRadar() {
@@ -798,28 +809,55 @@ function initRadar() {
   }).addTo(karte);
   L.tileLayer(esri + "Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 12, pane: "shadowPane" }).addTo(karte);
   ladeRadarBilder();
-  setInterval(ladeRadarBilder, 10 * 60 * 1000);
+  setInterval(ladeRadarBilder, 5 * 60 * 1000);
 }
 
 async function ladeRadarBilder() {
+  if (!karte) return;
+  document.getElementById("farbenEigen").hidden = radarDwd;
+  document.getElementById("farbenDwd").hidden = !radarDwd;
+  if (radarDwd) {
+    // Das neueste Messbild ist ein paar Minuten alt, darum etwas zurückrechnen
+    const takt = 600000;
+    const jetzt = Math.floor((Date.now() - 7 * 60000) / takt) * takt;
+    radarBilder = [];
+    for (let k = -12; k <= 12; k++) radarBilder.push({ time: (jetzt + k * takt) / 1000 });
+    radarJetzt = 12;
+    baueRadarEbenen();
+    return;
+  }
   try {
     const d = await (await fetch("https://api.rainviewer.com/public/weather-maps.json")).json();
+    if (radarDwd) return;   // inzwischen wurde ein deutscher Ort gewählt
     radarHost = d.host;
     radarBilder = (d.radar && d.radar.past) || [];
+    radarJetzt = radarBilder.length - 1;
     baueRadarEbenen();
   } catch (e) {
     document.getElementById("radarZeitText").textContent = "Radar nicht erreichbar";
   }
 }
 
-// RainViewer liefert höchstens Zoomstufe 7; feiner wird nur vergrößert.
-// Ebenen werden erst geladen, wenn sie gebraucht werden (Limit: 100 Abrufe pro Minute).
+// Ebenen werden erst geladen, wenn sie gebraucht werden.
+// RainViewer liefert höchstens Zoomstufe 7 (Limit: 100 Abrufe pro Minute).
 function radarEbene(i) {
   if (!radarEbenen[i]) {
-    radarEbenen[i] = L.tileLayer(
-      radarHost + radarBilder[i].path + "/256/{z}/{x}/{y}/2/" + (grob ? "0" : "1") + "_1.png",
-      { opacity: 0, maxNativeZoom: 7, maxZoom: 12, className: "radar-ebene", attribution: "Radar © RainViewer" }
-    ).addTo(karte);
+    if (radarDwd) {
+      radarEbenen[i] = L.tileLayer.wms("https://maps.dwd.de/geoserver/dwd/wms", {
+        layers: "dwd:Niederschlagsradar", format: "image/png", transparent: true, version: "1.1.1",
+        time: new Date(radarBilder[i].time * 1000).toISOString(), tileSize: 512,
+        opacity: 0, maxZoom: 12, className: "radar-ebene", attribution: "Radar: Deutscher Wetterdienst"
+      });
+      radarEbenen[i].on("tileerror", () => {
+        if (radarIndex === i) document.getElementById("radarZeitText").textContent = "Bild fehlt";
+      });
+    } else {
+      radarEbenen[i] = L.tileLayer(
+        radarHost + radarBilder[i].path + "/256/{z}/{x}/{y}/2/" + (grob ? "0" : "1") + "_1.png",
+        { opacity: 0, maxNativeZoom: 7, maxZoom: 12, className: "radar-ebene", attribution: "Radar © RainViewer" }
+      );
+    }
+    radarEbenen[i].addTo(karte);
   }
   return radarEbenen[i];
 }
@@ -829,7 +867,7 @@ function baueRadarEbenen() {
   radarEbenen = radarBilder.map(() => null);
   const regler = document.getElementById("radarZeit");
   regler.max = Math.max(0, radarBilder.length - 1);
-  zeigeRadarBild(radarBilder.length - 1);
+  zeigeRadarBild(radarJetzt);
 }
 
 function zeigeRadarBild(i) {
@@ -840,7 +878,7 @@ function zeigeRadarBild(i) {
   document.getElementById("radarZeit").value = i;
   const t = new Date(radarBilder[i].time * 1000);
   const hhmm = t.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-  document.getElementById("radarZeitText").textContent = (i === radarBilder.length - 1 ? "jetzt " : "") + hhmm;
+  document.getElementById("radarZeitText").textContent = (i === radarJetzt ? "jetzt " : i > radarJetzt ? "Vorhersage " : "") + hhmm;
 }
 
 // Die Wetterfee fasst das aktuelle Wetter in ein, zwei Sätzen zusammen
@@ -870,6 +908,7 @@ function radarOrt(lat, lon, name) {
   ortEbenen = [10000, 20000, 30000].map(r => L.circle([lat, lon], { radius: r, color: farbe, weight: 1, opacity: 0.45, dashArray: "4 4", fill: false, interactive: false }).addTo(karte));
   ortEbenen.push(L.circleMarker([lat, lon], { radius: 6, color: "#fff", weight: 2, fillColor: "#d0213a", fillOpacity: 1 }).addTo(karte).bindTooltip(name));
   radarMitte = [lat, lon];
+  if (inDwdGebiet(lat, lon) !== radarDwd) { radarDwd = !radarDwd; stoppeAbspielen(); radarBilder = []; baueRadarEbenen(); ladeRadarBilder(); }
   karte.setView([lat, lon], 9);
   document.getElementById("radarTitel").textContent = "Regenradar · " + name.split(",")[0].replace("Mein Standort / ", "");
 }
