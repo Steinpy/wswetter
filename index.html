@@ -43,6 +43,7 @@
   .sonne small { color:var(--muted); font-size:12px; }
   .sonne b { font-weight:600; }
   .sonne .pfeil { display:inline-flex; align-self:center; }
+  .sonne .pfeil.grau { filter:grayscale(1); opacity:0.5; }
   .wind-wert { font-size:22px; font-weight:600; line-height:1.1; }
   .wind-richtung { color:var(--muted); font-size:14px; }
   .details { color:var(--muted); min-height:1.2em; }
@@ -51,7 +52,12 @@
   .fehler { color:#c0392b; }
   main { max-width:900px; }
   .legende { color:var(--muted); font-size:13px; margin:6px 0; display:flex; gap:14px; }
-  .diagramm-rahmen { overflow-x:auto; }
+  .diagramm-rahmen { overflow-x:auto; position:relative; }
+  .diagramm { touch-action:pan-y; }
+  .info { position:absolute; pointer-events:none; display:none; z-index:5; background:rgba(28,34,43,0.94); color:#e6ebf1;
+          border:1px solid rgba(255,255,255,0.15); border-radius:8px; padding:7px 10px; font-size:13px; line-height:1.5; white-space:nowrap; }
+  .info .info-kopf { display:flex; align-items:center; gap:6px; font-weight:600; margin-bottom:2px; }
+  .info .p { display:inline-block; width:8px; text-align:center; margin-right:6px; }
   .kopf { background:#1f6fd1; color:#fff; padding:10px 16px; margin:-16px -16px 12px; border-radius:12px 12px 0 0; }
   .diagramm { display:block; width:100%; height:auto; }
   .diagramm text { fill:var(--muted); font-size:14px; }
@@ -214,7 +220,7 @@
   </div>
 </div>
 </main>
-<footer class="version">Version 4 · 19.12.2026, 02:25</footer>
+<footer class="version">Version 6 · 28.12.2026, 00:55</footer>
 
 <script>
 // Wettercode -> Symbol + Text (WMO-Codes)
@@ -317,7 +323,7 @@ async function ladeWetter(lat, lon, name) {
   const url = "https://api.open-meteo.com/v1/forecast"
     + "?latitude=" + lat + "&longitude=" + lon
     + "&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,precipitation,is_day"
-    + "&hourly=temperature_2m,weather_code,precipitation_probability,precipitation,wind_speed_10m,wind_direction_10m,is_day"
+    + "&hourly=temperature_2m,weather_code,precipitation_probability,precipitation,wind_speed_10m,wind_direction_10m,is_day,dew_point_2m,wind_gusts_10m"
     + "&forecast_hours=72&timezone=auto&models=" + modell;
   try {
     const d = await (await fetch(url)).json();
@@ -357,7 +363,7 @@ async function ladeWetter(lat, lon, name) {
 
 // Nächste 6 Stunden in 15-Minuten-Schritten (bei ICON in Deutschland aus ICON-D2); klappt das nicht, stündlich
 async function ladeKurz(lat, lon, h) {
-  const felder = ["temperature_2m", "weather_code", "precipitation", "wind_speed_10m", "wind_direction_10m", "is_day"];
+  const felder = ["temperature_2m", "weather_code", "precipitation", "wind_speed_10m", "wind_direction_10m", "is_day", "dew_point_2m", "wind_gusts_10m"];
   let k = null;
   try {
     const url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
@@ -371,7 +377,7 @@ async function ladeKurz(lat, lon, h) {
     // fehlende Werte aus der Stundenvorhersage ergänzen
     for (const f of felder) {
       if (!k[f] || k[f].some(v => v === null))
-        k[f] = k.time.map((t, i) => (k[f] && k[f][i] !== null) ? k[f][i] : h[f][Math.max(0, h.time.indexOf(t.slice(0, 13) + ":00"))]);
+        k[f] = k.time.map((t, i) => (k[f] && k[f][i] !== null) ? k[f][i] : (h[f] ? h[f][Math.max(0, h.time.indexOf(t.slice(0, 13) + ":00"))] : null));
     }
     document.getElementById("kurzTitel").textContent = "Nächste 6 Stunden · Viertelstunden · " + MODELLE.find(m => m.id === modell).name;
     regenAnsage(k, 15);
@@ -381,7 +387,7 @@ async function ladeKurz(lat, lon, h) {
     });
   } else {
     const st = {};
-    for (const f of ["time", ...felder]) st[f] = h[f].slice(0, 7);
+    for (const f of ["time", ...felder]) st[f] = (h[f] || []).slice(0, 7);
     document.getElementById("kurzTitel").textContent = "Nächste 6 Stunden · " + MODELLE.find(m => m.id === modell).name;
     regenAnsage(st, 60);
     zeichneDiagramm(st, "kurz", {
@@ -506,7 +512,61 @@ function zeichneDiagramm(h, ziel, o) {
   svg.classList.toggle("schmal", schmal);
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.style.color = getComputedStyle(document.body).color;
+  // Ebene für die Einblendung (Linie + Punkt auf der Kurve)
+  s += `<g class="hover" style="display:none"><line y1="${oben}" y2="${unten}" stroke="currentColor" stroke-opacity="0.55" stroke-dasharray="3 3"/>`
+     + `<circle r="${schmal ? 4 : 5}" fill="#d0213a" stroke="#fff" stroke-width="1.5"/></g>`;
   svg.innerHTML = s;
+  infoEinrichten(svg, h, { x, yT, schritt, L, W, n, schmal });
+}
+
+// Einblendung beim Überfahren/Antippen: wandert mit der Uhrzeit mit
+function infoEinrichten(svg, h, g) {
+  const rahmen = svg.parentElement;
+  let box = rahmen.querySelector(".info");
+  if (!box) { box = document.createElement("div"); box.className = "info"; rahmen.appendChild(box); }
+  const ebene = svg.querySelector(".hover"), linie = ebene.querySelector("line"), punkt = ebene.querySelector("circle");
+  const zahl = (v, d = 1) => (v === null || v === undefined) ? "–" : String(+v.toFixed(d)).replace(".", ",");
+
+  function zeige(ev) {
+    const r = svg.getBoundingClientRect();
+    const vx = (ev.clientX - r.left) * g.W / r.width;
+    const i = Math.max(0, Math.min(g.n - 1, Math.floor((vx - g.L) / g.schritt)));
+    const px = g.x(i), py = g.yT(h.temperature_2m[i]);
+    linie.setAttribute("x1", px); linie.setAttribute("x2", px);
+    punkt.setAttribute("cx", px); punkt.setAttribute("cy", py);
+    ebene.style.display = "";
+    box.innerHTML = `<div class="info-kopf">${icon(h.weather_code[i], h.is_day[i], 20)}${h.time[i].slice(11, 16)} Uhr</div>`
+      + `<div><span class="p" style="color:#e05a6a">●</span>Temperatur: <b>${zahl(h.temperature_2m[i])} °C</b></div>`
+      + `<div><span class="p" style="color:#7fb7ef">●</span>Taupunkt: <b>${zahl(h.dew_point_2m && h.dew_point_2m[i])} °C</b></div>`
+      + `<div><span class="p" style="color:#5b9be0">●</span>Regen: <b>${zahl(h.precipitation[i])} mm</b></div>`
+      + `<div><span class="p">●</span>Windböen: <b>${h.wind_gusts_10m ? Math.round(h.wind_gusts_10m[i]) : "–"} km/h</b></div>`
+      + `<div><span class="p">●</span>Mittelwind: <b>${Math.round(h.wind_speed_10m[i])} km/h</b></div>`;
+    box.style.display = "block";
+    // links oder rechts vom Punkt, je nachdem wo Platz ist
+    const skal = r.width / g.W, rr = rahmen.getBoundingClientRect();
+    const bx = r.left - rr.left + px * skal + rahmen.scrollLeft, by = r.top - rr.top + py * skal;
+    const bw = box.offsetWidth, bh = box.offsetHeight;
+    let left = bx + 14;
+    if (left + bw > rahmen.scrollLeft + rahmen.clientWidth - 4) left = bx - bw - 14;
+    left = Math.max(rahmen.scrollLeft + 4, left);
+    const top = Math.max(4, Math.min(by - bh / 2, rahmen.clientHeight - bh - 4));
+    box.style.left = left + "px"; box.style.top = top + "px";
+  }
+  function weg() { ebene.style.display = "none"; box.style.display = "none"; }
+  svg.onpointermove = zeige;
+  svg.onpointerdown = zeige;
+  svg.onpointerleave = ev => { if (ev.pointerType === "mouse") weg(); };
+  if (!window._infoWegEingerichtet) {
+    window._infoWegEingerichtet = true;
+    document.addEventListener("pointerdown", ev => {
+      document.querySelectorAll(".diagramm-rahmen").forEach(rf => {
+        if (!rf.contains(ev.target)) {
+          rf.querySelectorAll(".info").forEach(b => b.style.display = "none");
+          rf.querySelectorAll(".hover").forEach(e => e.style.display = "none");
+        }
+      });
+    });
+  }
 }
 
 // Sonnenauf-/-untergang und bürgerliche Dämmerung (Sonne 6° unter dem Horizont), selbst berechnet
@@ -538,10 +598,10 @@ function zeigeSonne(lat, lon, versatz) {
   const [auf, unter] = sonnenZeiten(+lat, +lon, j, m, t, -0.833);
   const [dMorgen, dAbend] = sonnenZeiten(+lat, +lon, j, m, t, -6);
   document.getElementById("sonne").innerHTML =
-    `<div><span class="pfeil">${icon(0, 1, 18)}</span><small>Aufgang</small><b>${uhr(auf)}</b></div>
-     <div><small>Dämmerung</small><b>${uhr(dMorgen)}</b></div>
-     <div><span class="pfeil">${icon(0, 0, 18)}</span><small>Untergang</small><b>${uhr(unter)}</b></div>
-     <div><small>Dämmerung</small><b>${uhr(dAbend)}</b></div>`;
+    `<div title="Sonnenaufgang"><span class="pfeil">${icon(0, 1, 18)}</span><b>${uhr(auf)}</b></div>
+     <div title="Morgendämmerung"><span class="pfeil grau">${icon(0, 1, 18)}</span><b>${uhr(dMorgen)}</b></div>
+     <div title="Sonnenuntergang"><span class="pfeil">${icon(0, 0, 18)}</span><b>${uhr(unter)}</b></div>
+     <div title="Abenddämmerung"><span class="pfeil grau">${icon(0, 0, 18)}</span><b>${uhr(dAbend)}</b></div>`;
 }
 
 // 14-Tage-Trend: nur ECMWF rechnet so weit (ICON ca. 7 Tage, Météo-France ca. 4 Tage)
@@ -777,7 +837,7 @@ function regenAnsage(serie, minuten) {
   }
   document.getElementById("ansage").innerHTML = '<span style="font-size:20px">☂</span><span>' + text + "</span>";
 
-  // Balken in Viertelstunden (bei Stundenwerten xxx breiter)
+  // Balken in Viertelstunden (bei Stundenwerten breiter)
   const max = Math.max(1, ...idx.map(proStunde));
   document.getElementById("balken").style.gridTemplateColumns = `repeat(${idx.length},1fr)`;
   document.getElementById("balkenZeit").style.gridTemplateColumns = `repeat(${idx.length},1fr)`;
