@@ -9,6 +9,7 @@
   - Vorhersage:  https://api.open-meteo.com/v1/forecast
   - 14 Tage:     Open-Meteo, Modell ECMWF (rechnet als einziges so weit)
   - Ortssuche:   https://geocoding-api.open-meteo.com/v1/search
+  - Postleitzahl: https://api.zippopotam.us/de/… (deutsche PLZ)
   - Ortsname zum Gerätestandort: https://nominatim.openstreetmap.org/reverse (OpenStreetMap)
   - Regenradar:  https://maps.dwd.de/geoserver/dwd/wms (Deutscher Wetterdienst, 2 Std. zurück + 2 Std. Vorhersage)
                  außerhalb Deutschlands: https://api.rainviewer.com (letzte 2 Stunden)
@@ -24,7 +25,12 @@
   * { box-sizing:border-box; }
   body { margin:0; padding:16px; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); }
   main { max-width:520px; margin:0 auto; }
-  .suche { display:flex; gap:8px; margin-bottom:16px; }
+  .suche { display:flex; gap:8px; margin-bottom:16px; position:relative; }
+  .vorschlaege { position:absolute; top:100%; left:0; right:0; z-index:1000; margin:4px 0 0; padding:4px 0; list-style:none; background:var(--card); border:1px solid var(--muted); border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,0.3); max-height:60vh; overflow-y:auto; }
+  .vorschlaege[hidden] { display:none; }
+  .vorschlaege li { padding:9px 12px; cursor:pointer; }
+  .vorschlaege li small { display:block; color:var(--muted); font-size:12px; }
+  .vorschlaege li:hover, .vorschlaege li.aktiv { background:rgba(47,134,230,0.18); }
   input { flex:1; min-width:0; padding:10px; font-size:16px; border:1px solid var(--muted); border-radius:8px; background:var(--card); color:var(--text); }
   button { padding:10px 14px; font-size:16px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
   .karte { background:var(--card); border-radius:12px; padding:16px; margin-bottom:16px; }
@@ -84,6 +90,8 @@
   #radarKarte .leaflet-bottom.leaflet-right .leaflet-control { margin:0 6px 4px 0; }
   #radarKarte .leaflet-bottom.leaflet-right .leaflet-control-attribution { margin:0; }
 
+  /* Radar weichzeichnen; "Grob" zeigt die echten Kästchen */
+  #radarBox:not(.grob) .radar-ebene { filter:blur(var(--glatt, 2px)); }
   .grob .radar-ebene img { image-rendering:pixelated; }
   .grob .leaflet-tile-pane > .leaflet-layer:first-child { opacity:0.45; }
   .zeitleiste { display:flex; align-items:center; gap:12px; margin-top:12px; }
@@ -123,9 +131,10 @@
 <main>
 <div class="links">
   <div class="suche">
-    <input id="stadt" placeholder="Stadt eingeben …" value="Wertheim">
+    <input id="stadt" placeholder="Ort oder Postleitzahl …" autocomplete="off" value="Wertheim">
     <button id="suchen">Suchen</button>
     <button id="standort" title="Mein Standort">📍</button>
+    <ul class="vorschlaege" id="vorschlaege" hidden></ul>
   </div>
 
   <div class="karte">
@@ -228,7 +237,7 @@
   </div>
 </div>
 </main>
-<footer class="version">Version 8 · 28.12.2026, 01:05</footer>
+<footer class="version">Version 10 · 28.12.2026, 01:05</footer>
 
 <script>
 // Wettercode -> Symbol + Text (WMO-Codes)
@@ -808,8 +817,16 @@ function initRadar() {
     maxZoom: 12, attribution: "Karte © Esri, HERE, Garmin, © OpenStreetMap"
   }).addTo(karte);
   L.tileLayer(esri + "Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 12, pane: "shadowPane" }).addTo(karte);
+  karte.on("zoomend", radarGlaetten);
+  radarGlaetten();
   ladeRadarBilder();
   setInterval(ladeRadarBilder, 5 * 60 * 1000);
+}
+
+// Ein Radarpunkt ist etwa 1 km groß: Je näher herangezoomt, desto stärker weichzeichnen
+function radarGlaetten() {
+  const kmInPixel = Math.pow(2, karte.getZoom()) / 101;
+  karte.getContainer().style.setProperty("--glatt", Math.min(10, Math.max(1, kmInPixel * 0.55)).toFixed(1) + "px");
 }
 
 async function ladeRadarBilder() {
@@ -846,7 +863,8 @@ function radarEbene(i) {
       radarEbenen[i] = L.tileLayer.wms("https://maps.dwd.de/geoserver/dwd/wms", {
         layers: "dwd:Niederschlagsradar", format: "image/png", transparent: true, version: "1.1.1",
         time: new Date(radarBilder[i].time * 1000).toISOString(), tileSize: 512,
-        opacity: 0, maxZoom: 12, className: "radar-ebene", attribution: "Radar: Deutscher Wetterdienst"
+        opacity: 0, maxZoom: 12, className: "radar-ebene", attribution: "Radar: Deutscher Wetterdienst",
+        ...(grob ? {} : { interpolations: "bilinear" })
       });
       radarEbenen[i].on("tileerror", () => {
         if (radarIndex === i) document.getElementById("radarZeitText").textContent = "Bild fehlt";
@@ -976,24 +994,91 @@ document.getElementById("ansichtGrob").onclick = () => setzeAnsicht(true);
 try { if (localStorage.getItem("radarAnsicht") === "grob") setzeAnsicht(true); } catch (e) {}
 initRadar();
 
+// Findet Orte zu einem Namensanfang oder einer deutschen Postleitzahl
+async function findeOrte(text) {
+  const plz = text.match(/^\d{5}/);
+  if (plz) {
+    const antwort = await fetch("https://api.zippopotam.us/de/" + plz[0]);
+    if (antwort.status === 404) return [];
+    const d = await antwort.json();
+    return (d.places || []).map(o => ({ name: o["place name"], land: o.state, zusatz: plz[0] + " · " + o.state, lat: +o.latitude, lon: +o.longitude }));
+  }
+  if (text.length < 2 || /^\d+$/.test(text)) return [];
+  const d = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=10&language=de&name=" + encodeURIComponent(text))).json();
+  const de = r => r.country_code === "DE" ? 1 : 0;
+  return (d.results || [])
+    .sort((x, y) => de(y) - de(x) || (y.population || 0) - (x.population || 0))   // Deutschland und größere Orte zuerst
+    .map(r => ({ name: r.name, land: r.admin1, zusatz: [r.admin3, r.admin1, de(r) ? "" : r.country].filter(Boolean).join(" · "), lat: r.latitude, lon: r.longitude }));
+}
+
+let treffer = [], markiert = -1, suchTimer = null, suchNummer = 0;
+const eingabe = document.getElementById("stadt"), liste = document.getElementById("vorschlaege");
+
+function schliesseListe() { clearTimeout(suchTimer); suchNummer++; liste.hidden = true; treffer = []; markiert = -1; }
+
+function waehleOrt(o) {
+  schliesseListe();
+  eingabe.value = o.name;
+  eingabe.blur();
+  ladeWetter(o.lat, o.lon, o.name + (o.land ? ", " + o.land : ""));
+}
+
+function zeigeListe(orte) {
+  treffer = orte; markiert = -1;
+  liste.textContent = "";
+  orte.forEach(o => {
+    const li = document.createElement("li"), klein = document.createElement("small");
+    li.textContent = o.name;
+    klein.textContent = o.zusatz;
+    li.appendChild(klein);
+    li.onclick = () => waehleOrt(o);
+    liste.appendChild(li);
+  });
+  liste.hidden = !orte.length;
+}
+
+eingabe.oninput = () => {
+  schliesseListe();
+  const text = eingabe.value.trim(), nummer = suchNummer;
+  suchTimer = setTimeout(async () => {
+    try {
+      const orte = await findeOrte(text);
+      if (nummer === suchNummer) zeigeListe(orte);   // veraltete Antworten verwerfen
+    } catch (e) {}
+  }, 250);
+};
+eingabe.onfocus = () => eingabe.select();
+eingabe.onkeydown = e => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (!treffer.length) return;
+    e.preventDefault();
+    markiert = (markiert + (e.key === "ArrowDown" ? 1 : markiert < 0 ? 0 : -1) + treffer.length) % treffer.length;
+    [...liste.children].forEach((li, i) => li.classList.toggle("aktiv", i === markiert));
+    liste.children[markiert].scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Enter") {
+    if (markiert >= 0) waehleOrt(treffer[markiert]); else sucheStadt();
+  } else if (e.key === "Escape") schliesseListe();
+};
+document.addEventListener("click", e => { if (!e.target.closest(".suche")) schliesseListe(); });
+
+// Suchknopf und Eingabetaste: nimmt den ersten Treffer
 async function sucheStadt() {
-  const name = document.getElementById("stadt").value.trim();
+  const name = eingabe.value.trim();
   if (!name) return;
+  schliesseListe();
   document.getElementById("ort").textContent = "Suche " + name + " …";
-  const url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=de&name=" + encodeURIComponent(name);
-  let d;
+  let orte;
   try {
-    d = await (await fetch(url)).json();
+    orte = await findeOrte(name);
   } catch (e) {
-    document.getElementById("ort").innerHTML = '<span class="fehler">Keine Verbindung zu Open-Meteo. Datei bitte direkt im Browser öffnen (nicht in der Vorschau) und Internet prüfen.</span>';
+    document.getElementById("ort").innerHTML = '<span class="fehler">Ortssuche nicht erreichbar. Datei bitte direkt im Browser öffnen (nicht in der Vorschau) und Internet prüfen.</span>';
     return;
   }
-  if (!d.results) {
+  if (!orte.length) {
     document.getElementById("ort").innerHTML = '<span class="fehler">Ort nicht gefunden.</span>';
     return;
   }
-  const r = d.results[0];
-  ladeWetter(r.latitude, r.longitude, r.name + (r.admin1 ? ", " + r.admin1 : ""));
+  waehleOrt(orte[0]);
 }
 
 function meinStandort() {
@@ -1023,7 +1108,6 @@ function meinStandort() {
 }
 
 document.getElementById("suchen").onclick = sucheStadt;
-document.getElementById("stadt").onkeydown = e => { if (e.key === "Enter") sucheStadt(); };
 document.getElementById("standort").onclick = meinStandort;
 
 meinStandort(); // Start mit dem Gerätestandort, ohne Freigabe mit der Stadt aus dem Suchfeld
